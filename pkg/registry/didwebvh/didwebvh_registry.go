@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SUNET/vc/pkg/vc20/crypto/jcs"
+	"github.com/sirosfoundation/go-cryptoutil/jcs"
 
 	"github.com/multiformats/go-multibase"
 	"github.com/sirosfoundation/go-trust/pkg/authzen"
