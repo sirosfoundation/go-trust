@@ -12,15 +12,25 @@
 #     (and any action not named here) find no policy.
 #   - default_policy is deliberately NOT set: with it unset an action without a
 #     policy is evaluated by all registries exactly as before, with no constraints.
-#   - fail_closed_on_unknown_action is deliberately NOT set: setting it would
-#     deny every named action not listed below (a request with no action.name
-#     at all is not affected by it).
+#   - fail_closed_on_unknown_action is set to false EXPLICITLY. It defaults to
+#     true, which would deny every named action not listed below (a request with
+#     no action.name at all is not affected by it). This snippet exists to add
+#     verifier_ids and change nothing else, so it has to say so out loud.
+#
+#     If you are writing a policy section for a production PDP rather than
+#     merging this one, do NOT copy that line. Leave the default in place and
+#     give every action your registries route a policy of its own: an action
+#     with no policy is a configuration error, and judging it by default_policy
+#     applies constraints you did not choose for it. Startup will name any
+#     action a registry routes that no policy covers.
 #   - The policies below set no `registries`, `allowed_key_types` or
 #     `require_key_binding`, so which registries are asked, and which requests
 #     are accepted, is identical to running without a policies section. The
 #     only effect is that a positive decision from a registry that can verify
 #     the identifier also carries context.verifier_ids.
 policies:
+  # See the note above before copying this line into a production config.
+  fail_closed_on_unknown_action: false
   policies:
     credential-verifier:
       description: "Verifier access: return the verified dNSName of the verifier"

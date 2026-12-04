@@ -343,8 +343,8 @@ type PolicyManager struct {
 }
 
 // SetFailClosedOnUnknownAction controls what happens when a request names an
-// action with no registered policy. When false (the default) the default
-// policy applies; when true the request is denied.
+// action with no registered policy. When true (the default) the request is
+// denied; when false the default policy applies.
 func (pm *PolicyManager) SetFailClosedOnUnknownAction(v bool) {
 	pm.failClosedOnUnknownAction = v
 }
@@ -387,6 +387,11 @@ func NewPolicyManager() *PolicyManager {
 	return &PolicyManager{
 		policies:       make(map[string]*Policy),
 		registryFilter: make(map[string][]string),
+		// Fail closed by default: an action with no policy is a configuration
+		// error, and judging it by the default policy applies constraints the
+		// operator never chose for it. Callers that want the fallback ask for
+		// it with SetFailClosedOnUnknownAction(false).
+		failClosedOnUnknownAction: true,
 	}
 }
 

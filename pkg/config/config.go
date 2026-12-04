@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -455,14 +456,37 @@ type PoliciesConfig struct {
 	// FailClosedOnUnknownAction denies requests whose action.name has no
 	// matching policy instead of judging them by default_policy. Unknown
 	// names are logged once per name either way (at most 256 distinct names are
-	// tracked; later new names are denied or defaulted without a log line). Only
-	// applies when action policies are configured or this flag is set.
-	FailClosedOnUnknownAction bool `yaml:"fail_closed_on_unknown_action,omitempty"`
+	// tracked; later new names are denied or defaulted without a log line).
+	//
+	// Unset means true: once any policy is configured, an action with no
+	// policy of its own is a configuration error, and judging it by
+	// default_policy applies constraints the operator never chose for it.
+	// Set it to false explicitly to restore the fallback.
+	//
+	// It only takes effect when the policy layer is active at all - that is,
+	// when policies are configured, or when this is explicitly true. A config
+	// with no policies has not opted into action routing and is unaffected.
+	FailClosedOnUnknownAction *bool `yaml:"fail_closed_on_unknown_action,omitempty"`
 
 	// Policies is a map of policy name to policy configuration. Example for the
 	// signer of a Token Status List (action.name "status-list-signer"):
 	// status-list-signer: {constraints: {require_key_binding: true, allowed_key_types: [x5c, jwk]}, registries: [status-signer-anchors]}
 	Policies map[string]*PolicyConfig `yaml:"policies,omitempty"`
+}
+
+// FailClosedOnUnknownActionEffective reports the setting actually in force:
+// true unless a config explicitly set it to false. See the field's own
+// documentation for why the default is fail-closed.
+func (p PoliciesConfig) FailClosedOnUnknownActionEffective() bool {
+	return p.FailClosedOnUnknownAction == nil || *p.FailClosedOnUnknownAction
+}
+
+// ExplicitlyFailClosed reports whether a config set fail_closed_on_unknown_action
+// to true itself, rather than inheriting the default. Only an explicit true
+// turns the policy layer on for a config that defines no policies; the default
+// must not, or a config with no policies would deny every request.
+func (p PoliciesConfig) ExplicitlyFailClosed() bool {
+	return p.FailClosedOnUnknownAction != nil && *p.FailClosedOnUnknownAction
 }
 
 // PolicyConfig defines a trust evaluation policy.
@@ -911,7 +935,81 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if err := c.validateDefaultPolicyConstraints(); err != nil {
+		return err
+	}
+	if err := c.validateMappedActionsHavePolicies(); err != nil {
+		return err
+	}
+
 	return nil
+}
+
+// validateDefaultPolicyConstraints refuses a default_policy that carries no
+// constraints block. Such a policy requires neither key binding nor any
+// particular key type, and because it is what every unmatched action falls
+// back to, it is the weakest setting in the deployment - chosen by writing
+// nothing. Silence must not mean "require nothing".
+func (c *Config) validateDefaultPolicyConstraints() error {
+	name := c.Policies.DefaultPolicy
+	if name == "" {
+		return nil
+	}
+	p, ok := c.Policies.Policies[name]
+	if !ok || p == nil {
+		return nil // reported elsewhere; not this check's business
+	}
+	if p.Constraints == nil {
+		return fmt.Errorf(
+			"policies.default_policy %q has no constraints block, so it requires neither key binding nor an allowed key type, "+
+				"and it is what every action without its own policy falls back to; "+
+				"set policies.policies.%s.constraints.require_key_binding explicitly",
+			name, name)
+	}
+	return nil
+}
+
+// validateMappedActionsHavePolicies reports actions that a registry routes but
+// that have no policy of their own.
+//
+// A registry's actions map and policies.policies are independent, and in a
+// rendered config they look alike - both are "<action>: <name>" pairs under a
+// nested key - so a mapped action reads as though a policy covered it. With
+// fail-closed in force every such action is denied at request time, which is a
+// slow and confusing way to find a config error. Report it at startup instead,
+// naming every affected action at once.
+func (c *Config) validateMappedActionsHavePolicies() error {
+	w := c.Registries.Whitelist
+	if w == nil || len(w.Actions) == 0 || len(c.Policies.Policies) == 0 {
+		return nil
+	}
+	if !c.Policies.FailClosedOnUnknownActionEffective() {
+		return nil // the fallback is deliberate; these actions take default_policy
+	}
+	var missing []string
+	for action := range w.Actions {
+		if _, ok := c.Policies.Policies[action]; !ok {
+			missing = append(missing, action)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	sort.Strings(missing)
+	return fmt.Errorf(
+		"registries.whitelist maps action(s) %s, but no policy of that name is defined under policies.policies, "+
+			"so every request naming one is denied; define a policy for each, or set policies.fail_closed_on_unknown_action: false "+
+			"to judge them by default_policy instead",
+		strings.Join(quoteAll(missing), ", "))
+}
+
+// quoteAll renders names as a readable quoted list for an error message.
+func quoteAll(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = fmt.Sprintf("%q", n)
+	}
+	return out
 }
 
 // validate rejects an unknown path_len_mode, a negative path_len_override, and
