@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -136,4 +137,86 @@ func validBaseConfig() *Config {
 	c.Logging.Level = "info"
 	c.Logging.Format = "json"
 	return c
+}
+
+// A default_policy naming a policy that does not exist is a typo. Startup only
+// warned and then installed no default policy at all, so requests with no
+// action.name ran with no constraints - the fail-open this change exists to
+// remove.
+func TestValidateRefusesUndefinedDefaultPolicy(t *testing.T) {
+	c := validBaseConfig()
+	c.Policies.DefaultPolicy = "defualt" // typo
+	c.Policies.Policies = map[string]*PolicyConfig{
+		"default": {Constraints: &PolicyConstraintsConfig{RequireKeyBinding: true}},
+	}
+
+	err := c.Validate()
+	if err == nil {
+		t.Fatal("a default_policy naming no existing policy was accepted")
+	}
+	if !strings.Contains(err.Error(), "defualt") {
+		t.Errorf("error does not name the offending value: %q", err)
+	}
+}
+
+// A disabled whitelist is never installed, so a stale mapping in it routes
+// nothing and must not keep a usable deployment from starting.
+func TestValidateIgnoresADisabledWhitelistsMappings(t *testing.T) {
+	c := validBaseConfig()
+	c.Registries.Whitelist = &WhitelistRegistryConfig{
+		Enabled: false,
+		Actions: map[string]string{"credential-issuer": "pid-issuers"},
+	}
+	c.Policies.DefaultPolicy = "default"
+	c.Policies.Policies = map[string]*PolicyConfig{
+		"default": {Constraints: &PolicyConstraintsConfig{RequireKeyBinding: true}},
+	}
+
+	if err := c.Validate(); err != nil {
+		t.Fatalf("a disabled whitelist must not block startup: %v", err)
+	}
+
+	// Enabled, the same mapping is reported.
+	c.Registries.Whitelist.Enabled = true
+	if err := c.Validate(); err == nil {
+		t.Fatal("an enabled whitelist with an uncovered mapping must be reported")
+	}
+}
+
+// With config_file set, the mappings in force come from that file. Checking
+// only the inline map would pass silently in exactly the case the check is for.
+func TestValidateReadsMappingsFromAnExternalWhitelistFile(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/whitelist.yaml"
+	body := "lists:\n  pid-issuers:\n    - https://issuer.example.com\nactions:\n  credential-issuer: pid-issuers\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c := validBaseConfig()
+	c.Registries.Whitelist = &WhitelistRegistryConfig{
+		Enabled:    true,
+		ConfigFile: path,
+		// Actions deliberately empty: the file supplies them.
+	}
+	c.Policies.DefaultPolicy = "default"
+	c.Policies.Policies = map[string]*PolicyConfig{
+		"default": {Constraints: &PolicyConstraintsConfig{RequireKeyBinding: true}},
+	}
+
+	err := c.Validate()
+	if err == nil {
+		t.Fatal("an action mapped only by the external file passed validation")
+	}
+	if !strings.Contains(err.Error(), `"credential-issuer"`) {
+		t.Errorf("error does not name the action from the external file: %q", err)
+	}
+
+	// Covered by a policy, it starts.
+	c.Policies.Policies["credential-issuer"] = &PolicyConfig{
+		Constraints: &PolicyConstraintsConfig{RequireKeyBinding: true},
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("a covered external mapping must start: %v", err)
+	}
 }

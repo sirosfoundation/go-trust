@@ -17,6 +17,7 @@ import (
 	"github.com/sirosfoundation/go-trust/pkg/authzen"
 	"github.com/sirosfoundation/go-trust/pkg/registry"
 	"github.com/sirosfoundation/go-trust/pkg/registry/emrtd"
+	"github.com/sirosfoundation/go-trust/pkg/registry/static"
 	"gopkg.in/yaml.v3"
 )
 
@@ -957,7 +958,14 @@ func (c *Config) validateDefaultPolicyConstraints() error {
 	}
 	p, ok := c.Policies.Policies[name]
 	if !ok || p == nil {
-		return nil // reported elsewhere; not this check's business
+		// Startup only warns about this and then installs no default policy at
+		// all, so a request with no action.name - and, with the fallback
+		// enabled, every unmatched action - would run with no constraints. A
+		// default_policy naming something that does not exist is a typo, not a
+		// way to ask for that.
+		return fmt.Errorf(
+			"policies.default_policy is %q, but no policy of that name is defined under policies.policies; "+
+				"define it, or remove default_policy", name)
 	}
 	if p.Constraints == nil {
 		return fmt.Errorf(
@@ -980,14 +988,33 @@ func (c *Config) validateDefaultPolicyConstraints() error {
 // naming every affected action at once.
 func (c *Config) validateMappedActionsHavePolicies() error {
 	w := c.Registries.Whitelist
-	if w == nil || len(w.Actions) == 0 || len(c.Policies.Policies) == 0 {
+	// A disabled registry is never installed (see cmd/gt: the whitelist is
+	// registered only when Enabled), so a stale mapping in it routes nothing
+	// and must not keep an otherwise usable deployment from starting.
+	if w == nil || !w.Enabled || len(c.Policies.Policies) == 0 {
 		return nil
 	}
 	if !c.Policies.FailClosedOnUnknownActionEffective() {
 		return nil // the fallback is deliberate; these actions take default_policy
 	}
+
+	// With config_file set, the mappings in force come from that file and the
+	// inline map is usually empty. Checking only the inline map would pass
+	// silently in exactly the case this check exists for.
+	actions := w.Actions
+	if w.ConfigFile != "" {
+		loaded, err := static.LoadWhitelistConfig(w.ConfigFile)
+		if err != nil {
+			return fmt.Errorf("registries.whitelist.config_file %q could not be read to check its action mappings: %w", w.ConfigFile, err)
+		}
+		actions = loaded.Actions
+	}
+	if len(actions) == 0 {
+		return nil
+	}
+
 	var missing []string
-	for action := range w.Actions {
+	for action := range actions {
 		if _, ok := c.Policies.Policies[action]; !ok {
 			missing = append(missing, action)
 		}

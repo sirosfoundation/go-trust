@@ -447,6 +447,14 @@ func NewWhitelistRegistryFromFile(path string, watch bool, opts ...WhitelistOpti
 }
 
 // loadWhitelistConfig loads configuration from a file.
+// LoadWhitelistConfig reads a whitelist registry config file. Exported so that
+// startup validation can see the action mappings a config_file actually
+// supplies, which are otherwise invisible to anything inspecting the inline
+// config.
+func LoadWhitelistConfig(path string) (WhitelistConfig, error) {
+	return loadWhitelistConfig(path)
+}
+
 func loadWhitelistConfig(path string) (WhitelistConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
