@@ -4,6 +4,23 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.31.1:start -->
+## [v0.31.1] - 2026-12-05
+
+### Added
+- **Offline presentation trust anchors**: Policy-controlled return of VICAL and RICAL trust anchors in positive decisions (`constraints.return_trust_anchors: [vical, mdocrical]`). Anchors include list-specific metadata (doc types, profiles, authority, country for VICAL; SKI/AKI, type, name, country, trust constraints for RICAL). Supports preload via resolution-only requests naming the registry, with TTL based on `nextUpdate` (24h default, clamped to `notAfter`, 15 min if expired). Anchors are versioned by hash and limited to 1000 per list. (#263)
+
+### Fixed
+- **WRPRC revocation checking**: WRPRCs now verify against their referenced Token Status List (TS 119 475 Table 7). INVALID and SUSPENDED statuses deny access; undetermined status (unreachable/unverifiable list) denies by default or warns with `wrprc_status_undetermined: warn`. Status tokens are cached for their TTL (5 min to 1h, never past expiry) and must anchor in the same registrar roots. (#280)
+- **Service binding enforcement**: A WRPRC naming a `service_identifier` now requires the WRPAC to carry the same Subject attribute (0.4.0.19475.99.1). Previously, a service-bound WRPRC incorrectly bound to any WRPAC of the same organization that named no service. (#278)
+- **Fail-closed policy defaults**: Actions without an explicit policy now deny by default (opt-out via `fail_closed_on_unknown_action: false`). Default policies lacking a `constraints` block are rejected at startup. Startup validation now reports all registry-routed actions missing policy coverage. **Breaking change**: deployments relying on permissive fallback must explicitly define policies or opt out. (#277)
+- **Claim grant scoping**: WRPRC claim grants are now scoped by credential type (`vct_values`/`doctype_value`). A grant for `given_name` under PID no longer covers `given_name` in other SD-JWT VCs. Untyped grants (queries without `meta`) still cover any type. Over-request detection now requires grants to cover every requested type. (#279)
+
+### Changed
+- **JCS cryptosuite dependency**: Moved from `github.com/SUNET/vc/pkg/vc20/crypto/jcs` to `github.com/sirosfoundation/go-cryptoutil/jcs` (v0.1.0), removing the `vc` module dependency entirely. The new version fixes seven defects, including requiring base58-btc `proofValue` (already used here) and proper error handling for wrong-length public keys. (#272)
+- Dependency updates: `gematik/zero-lab/go/brainpool` 1.3.0→1.4.1, `go-oidfed/lib` 0.14.0→0.15.0, `lestrrat-go/jwx/v4` 4.6.0→4.7.0, `sirosfoundation/g119612` 0.8.3→0.8.5, `golang.org/x/sync` 0.24.0→0.25.0, `ossf/scorecard-action` 2.5.0→2.6.0. (#282, #269)
+<!-- release-notes:v0.31.1:end -->
+
 <!-- release-notes:v0.31.0:start -->
 ## [v0.31.0] - 2026-11-17
 
