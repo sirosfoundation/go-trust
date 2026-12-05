@@ -71,6 +71,17 @@ type Config struct {
 	// configured, and a presented WRPRC fails closed.
 	WRPRCSchemeTypes []string
 
+	// WRPRCStatusUndetermined is what happens to a WRPRC that references a
+	// status list whose status cannot be determined (unreachable,
+	// unverifiable or unreadable list): "deny" (the default when empty) or
+	// "warn" (accept, with a wrprc_status_warning in the response). A
+	// revoked or suspended WRPRC is refused either way.
+	WRPRCStatusUndetermined string
+
+	// WRPRCStatusFetcher fetches WRPRC status list tokens. Nil means an
+	// SSRF-safe HTTP fetcher with FetchTimeout and a short cache.
+	WRPRCStatusFetcher registry.StatusListFetcher
+
 	// RequireRole denies any request whose action does not resolve to LoTE
 	// types through RoleSchemeTypes (or name a LoTE type itself), whether the
 	// subject is listed directly or reached through a listed CA.
@@ -123,6 +134,7 @@ type Registry struct {
 	lotes       []*etsi119602.ListOfTrustedEntities
 	index       *entityIndex
 	profiles    *rpcert.ProfileRegistry
+	wrprcStatus registry.WRPRCStatusConfig
 	healthy     bool
 	lastUpdated time.Time
 	// lotlNextUpdates are the NextUpdate values of the LoTLs followed to load
@@ -240,12 +252,21 @@ func New(cfg Config) (*Registry, error) {
 	if cfg.FetchTimeout == 0 {
 		cfg.FetchTimeout = 30 * time.Second
 	}
+	warn, err := registry.ParseWRPRCStatusUndetermined(cfg.WRPRCStatusUndetermined)
+	if err != nil {
+		return nil, err
+	}
+	fetcher := cfg.WRPRCStatusFetcher
+	if fetcher == nil {
+		fetcher = registry.NewHTTPStatusListFetcher(cfg.FetchTimeout)
+	}
 
 	r := &Registry{
-		config:   cfg,
-		profiles: rpcert.DefaultProfileRegistry(),
-		index:    &entityIndex{byID: make(map[string]*indexedEntity), variants: make(map[string][]*indexedEntity), byKeyHash: make(map[string]map[string]bool)},
-		stopCh:   make(chan struct{}),
+		config:      cfg,
+		profiles:    rpcert.DefaultProfileRegistry(),
+		wrprcStatus: registry.WRPRCStatusConfig{Fetcher: fetcher, UndeterminedWarn: warn},
+		index:       &entityIndex{byID: make(map[string]*indexedEntity), variants: make(map[string][]*indexedEntity), byKeyHash: make(map[string]map[string]bool)},
+		stopCh:      make(chan struct{}),
 	}
 
 	if err := r.refresh(); err != nil {
@@ -855,7 +876,7 @@ func (r *Registry) wrprcVerifier() registry.WRPRCVerifier {
 			pool.AddCert(cert)
 		}
 	}
-	return registry.NewAnchoredWRPRCVerifier(pool)
+	return registry.NewAnchoredWRPRCVerifierWithStatus(pool, r.wrprcStatus)
 }
 
 // scopedRoots returns the CA pool an x5c chain may anchor to: the certificates

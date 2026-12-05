@@ -139,6 +139,17 @@ type TSLConfig struct {
 	// status. Empty means granted-status services only (the policy default).
 	WRPRCServiceStatuses []string
 
+	// WRPRCStatusUndetermined is what happens to a WRPRC that references a
+	// status list whose status cannot be determined (unreachable,
+	// unverifiable or unreadable list): "deny" (the default when empty) or
+	// "warn" (accept, with a wrprc_status_warning in the response). A
+	// revoked or suspended WRPRC is refused either way.
+	WRPRCStatusUndetermined string
+
+	// WRPRCStatusFetcher fetches WRPRC status list tokens. Nil means an
+	// SSRF-safe HTTP fetcher with FetchTimeout and a short cache.
+	WRPRCStatusFetcher registry.StatusListFetcher
+
 	// Now returns the current time for freshness checks. Defaults to time.Now.
 	Now func() time.Time
 
@@ -161,6 +172,7 @@ type TSLRegistry struct {
 	sourceFiles []string
 	lotlSigners []*x509.Certificate // LOTL signer certificates for signature verification
 	profiles    *rpcert.ProfileRegistry
+	wrprcStatus registry.WRPRCStatusConfig
 	mu          sync.RWMutex
 	healthy     bool
 	lastError   error
@@ -186,11 +198,20 @@ func NewTSLRegistry(cfg TSLConfig) (*TSLRegistry, error) {
 	if cfg.UserAgent == "" {
 		cfg.UserAgent = "Go-Trust/1.0 TSL Registry (+https://github.com/sirosfoundation/go-trust)"
 	}
+	warn, err := registry.ParseWRPRCStatusUndetermined(cfg.WRPRCStatusUndetermined)
+	if err != nil {
+		return nil, err
+	}
+	fetcher := cfg.WRPRCStatusFetcher
+	if fetcher == nil {
+		fetcher = registry.NewHTTPStatusListFetcher(cfg.FetchTimeout)
+	}
 
 	r := &TSLRegistry{
-		config:   cfg,
-		profiles: rpcert.DefaultProfileRegistry(),
-		stopCh:   make(chan struct{}),
+		config:      cfg,
+		profiles:    rpcert.DefaultProfileRegistry(),
+		wrprcStatus: registry.WRPRCStatusConfig{Fetcher: fetcher, UndeterminedWarn: warn},
+		stopCh:      make(chan struct{}),
 	}
 
 	if err := r.load(); err != nil {
@@ -939,7 +960,7 @@ func (r *TSLRegistry) wrprcVerifier() registry.WRPRCVerifier {
 	if pool == nil {
 		return nil
 	}
-	return registry.NewAnchoredWRPRCVerifier(pool)
+	return registry.NewAnchoredWRPRCVerifierWithStatus(pool, r.wrprcStatus)
 }
 
 // extractCredentialTypes extracts credential_types from request context.
