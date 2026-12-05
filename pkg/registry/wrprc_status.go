@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -134,25 +135,42 @@ func (f *HTTPStatusListFetcher) FetchStatusList(ctx context.Context, uri string)
 func statusListCacheExpiry(token []byte, now time.Time) time.Time {
 	ttl := defaultStatusListCacheTTL
 	var claims struct {
-		Exp int64 `json:"exp"`
-		TTL int64 `json:"ttl"`
+		Exp *float64 `json:"exp"`
+		TTL *float64 `json:"ttl"`
 	}
 	parts := strings.Split(string(token), ".")
-	if len(parts) == 3 {
-		if raw, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil && json.Unmarshal(raw, &claims) == nil {
-			if claims.TTL > 0 {
-				ttl = time.Duration(claims.TTL) * time.Second
-			}
+	if len(parts) != 3 {
+		return now.Add(ttl)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || json.Unmarshal(raw, &claims) != nil {
+		return now.Add(ttl)
+	}
+	// ttl is a positive number of seconds, possibly fractional; clamp it
+	// before converting so a huge value cannot overflow the Duration.
+	if claims.TTL != nil && *claims.TTL > 0 {
+		ttl = maxStatusListCacheTTL
+		if *claims.TTL < maxStatusListCacheTTL.Seconds() {
+			ttl = time.Duration(*claims.TTL * float64(time.Second))
 		}
 	}
 	if ttl > maxStatusListCacheTTL {
 		ttl = maxStatusListCacheTTL
 	}
 	expires := now.Add(ttl)
-	if claims.Exp > 0 && time.Unix(claims.Exp, 0).Before(expires) {
-		expires = time.Unix(claims.Exp, 0)
+	if claims.Exp != nil {
+		if e := numericDate(*claims.Exp); e.Before(expires) {
+			expires = e
+		}
 	}
 	return expires
+}
+
+// numericDate converts a JWT NumericDate (seconds since the epoch, possibly
+// fractional) to a time.
+func numericDate(v float64) time.Time {
+	sec := math.Floor(v)
+	return time.Unix(int64(sec), int64((v-sec)*float64(time.Second)))
 }
 
 // statusListChecker resolves a Token Status List entry against a fetched and
@@ -261,8 +279,8 @@ func verifyStatusListToken(token []byte, roots *x509.CertPool, uri string, now t
 		return 0, nil, fmt.Errorf("status list: decoding JWS payload: %w", err)
 	}
 	var payload struct {
-		Sub        string `json:"sub"`
-		Exp        int64  `json:"exp"`
+		Sub        string          `json:"sub"`
+		Exp        json.RawMessage `json:"exp"`
 		StatusList struct {
 			Bits int    `json:"bits"`
 			Lst  string `json:"lst"`
@@ -276,8 +294,16 @@ func verifyStatusListToken(token []byte, roots *x509.CertPool, uri string, now t
 	if payload.Sub != uri {
 		return 0, nil, fmt.Errorf("status list: sub %q is not the referenced URI %q", payload.Sub, uri)
 	}
-	if payload.Exp > 0 && !now.Before(time.Unix(payload.Exp, 0)) {
-		return 0, nil, fmt.Errorf("status list: expired (exp %s)", time.Unix(payload.Exp, 0).UTC().Format(time.RFC3339))
+	// Every supplied exp is checked, zero and negative included: they are
+	// in the past, not absent.
+	if len(payload.Exp) > 0 {
+		var e *float64
+		if err := json.Unmarshal(payload.Exp, &e); err != nil || e == nil {
+			return 0, nil, fmt.Errorf("status list: exp must be a NumericDate, got %s", payload.Exp)
+		}
+		if exp := numericDate(*e); !now.Before(exp) {
+			return 0, nil, fmt.Errorf("status list: expired (exp %s)", exp.UTC().Format(time.RFC3339))
+		}
 	}
 	switch payload.StatusList.Bits {
 	case 1, 2, 4, 8:

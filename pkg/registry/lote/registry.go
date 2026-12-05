@@ -387,7 +387,7 @@ func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest)
 		// chain validation against the combined pool of all listed entity certs.
 		// This matches the model described in issue #90.
 		if req.Resource.Type == "x5c" && r.index.globalCertPool != nil {
-			if resp := r.validateX5CChainCA(req, credentialTypes, roleTypes); resp != nil {
+			if resp := r.validateX5CChainCA(ctx, req, credentialTypes, roleTypes); resp != nil {
 				return resp, nil
 			}
 		}
@@ -433,7 +433,7 @@ func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest)
 	// that grants decides, otherwise the first denial is reported.
 	var denied *authzen.EvaluationResponse
 	for _, ent := range candidates {
-		resp := r.evaluateEntity(req, ent, subjectID, credentialTypes)
+		resp := r.evaluateEntity(ctx, req, ent, subjectID, credentialTypes)
 		if resp.Decision {
 			return resp, nil
 		}
@@ -445,7 +445,7 @@ func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest)
 }
 
 // evaluateEntity evaluates a request against one indexed entity.
-func (r *Registry) evaluateEntity(req *authzen.EvaluationRequest, ent *indexedEntity, subjectID string, credentialTypes []string) *authzen.EvaluationResponse {
+func (r *Registry) evaluateEntity(ctx context.Context, req *authzen.EvaluationRequest, ent *indexedEntity, subjectID string, credentialTypes []string) *authzen.EvaluationResponse {
 	// Check trust status based on LoTE profile type (ETSI TS 119 602 compliance).
 	// - Pub-EAA (Annex H): ServiceStatus is mandatory, check at service level
 	// - All other profiles (PID, Wallet, WRPAC, WRPRC, Registrars): presence in list = trusted
@@ -527,7 +527,7 @@ func (r *Registry) evaluateEntity(req *authzen.EvaluationRequest, ent *indexedEn
 		// byte-exact — or chain to the entity's listed anchors, which the
 		// chain path below validates with the same enrichment gate.
 		if !containsExactCertificate(ent.certs, certs[0]) {
-			if resp := r.validateX5CChain(req, ent, credentialTypes); resp != nil {
+			if resp := r.validateX5CChain(ctx, req, ent, credentialTypes); resp != nil {
 				return resp
 			}
 			reason := map[string]interface{}{
@@ -541,7 +541,7 @@ func (r *Registry) evaluateEntity(req *authzen.EvaluationRequest, ent *indexedEn
 		}
 		// The listed certificate itself: run the enrichment gate — a
 		// directly listed key is not a licence to skip the WRPRC evaluation.
-		enrichment := registry.EnrichX5CResponseWithProfiles(req, certs[0], r.profiles, r.wrprcVerifier())
+		enrichment := r.enrich(ctx, req, certs[0])
 		if !enrichment.Decision {
 			return enrichmentDenial(fmt.Sprintf("key matches entity %q but enrichment check failed", subjectID), enrichment, credentialTypes)
 		}
@@ -552,7 +552,7 @@ func (r *Registry) evaluateEntity(req *authzen.EvaluationRequest, ent *indexedEn
 
 	// For x5c: attempt PKIX path validation if the entity has X.509 trust anchors.
 	if req.Resource.Type == "x5c" && ent.certPool != nil {
-		if resp := r.validateX5CChain(req, ent, credentialTypes); resp != nil {
+		if resp := r.validateX5CChain(ctx, req, ent, credentialTypes); resp != nil {
 			return resp
 		}
 	}
@@ -771,7 +771,7 @@ func extractStringSlice(ctx map[string]interface{}, key string) []string {
 // validateX5CChain attempts PKIX path validation of the x5c certificate chain
 // against the entity's X.509 trust anchors. Returns a positive response if
 // validation succeeds, nil if it fails (allowing the caller to fall through).
-func (r *Registry) validateX5CChain(req *authzen.EvaluationRequest, ent *indexedEntity, credentialTypes []string) *authzen.EvaluationResponse {
+func (r *Registry) validateX5CChain(ctx context.Context, req *authzen.EvaluationRequest, ent *indexedEntity, credentialTypes []string) *authzen.EvaluationResponse {
 	certs, err := parseX5CCerts(req, r.config.CryptoExt)
 	if err != nil || len(certs) == 0 {
 		return nil
@@ -793,10 +793,7 @@ func (r *Registry) validateX5CChain(req *authzen.EvaluationRequest, ent *indexed
 
 	if chains, err := certs[0].Verify(opts); err == nil {
 		// Post-chain-validation enrichment: cert policy OID check + RP identity extraction
-		enrichment := registry.EnrichX5CResponseWithProfiles(
-			req, certs[0], r.profiles,
-			r.wrprcVerifier(),
-		)
+		enrichment := r.enrich(ctx, req, certs[0])
 		if !enrichment.Decision {
 
 			return enrichmentDenial(fmt.Sprintf("x5c chain valid for entity %q but enrichment check failed", ent.entityID), enrichment, credentialTypes)
@@ -856,6 +853,19 @@ func containsExactCertificate(listed []*x509.Certificate, candidate *x509.Certif
 	return false
 }
 
+// enrich runs the post-validation enrichment (profile and WRPRC checks) with
+// r.mu released: the WRPRC status check may fetch over the network, and a
+// read lock held through it would stall refreshes and, behind a waiting
+// refresh, every other evaluation. The verifier and profiles are taken
+// under the lock first. Callers hold r.mu.RLock, which is held again on
+// return.
+func (r *Registry) enrich(ctx context.Context, req *authzen.EvaluationRequest, leaf *x509.Certificate) *registry.X5CEnrichmentResult {
+	verifier, profiles := r.wrprcVerifier(), r.profiles
+	r.mu.RUnlock()
+	defer r.mu.RLock()
+	return registry.EnrichX5CResponseWithProfilesContext(ctx, req, leaf, profiles, verifier)
+}
+
 // wrprcVerifier returns the WRPRC verifier over the REGISTRAR-authorized
 // anchors: the certificates of entities listed under the configured
 // WRPRCSchemeTypes. Never the global pool — that also holds Access CAs and
@@ -901,7 +911,7 @@ func (r *Registry) scopedRoots(roleTypes []string) (*x509.CertPool, bool) {
 // trust lists that enumerate CAs rather than individual relying parties — the x5c
 // chain is validated against the combined pool of all listed entity certs.
 // Returns a positive response if the chain validates, nil otherwise.
-func (r *Registry) validateX5CChainCA(req *authzen.EvaluationRequest, credentialTypes []string, roleTypes []string) *authzen.EvaluationResponse {
+func (r *Registry) validateX5CChainCA(ctx context.Context, req *authzen.EvaluationRequest, credentialTypes []string, roleTypes []string) *authzen.EvaluationResponse {
 	certs, err := parseX5CCerts(req, r.config.CryptoExt)
 	if err != nil || len(certs) == 0 {
 		return nil
@@ -977,10 +987,7 @@ func (r *Registry) validateX5CChainCA(req *authzen.EvaluationRequest, credential
 	}
 
 	// Post-chain-validation enrichment (profile / WRPRC checks).
-	enrichment := registry.EnrichX5CResponseWithProfiles(
-		req, certs[0], r.profiles,
-		r.wrprcVerifier(),
-	)
+	enrichment := r.enrich(ctx, req, certs[0])
 	if !enrichment.Decision {
 
 		return enrichmentDenial(fmt.Sprintf("x5c chain validates against CA %q in LoTE but enrichment check failed", matchedID), enrichment, credentialTypes)

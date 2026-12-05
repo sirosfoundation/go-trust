@@ -111,6 +111,12 @@ func EnrichX5CResponse(req *authzen.EvaluationRequest, leaf *x509.Certificate) *
 // registration certificate must not wave it through. See WRPRCVerifier and
 // NewAnchoredWRPRCVerifier.
 func EnrichX5CResponseWithProfiles(req *authzen.EvaluationRequest, leaf *x509.Certificate, profiles *rpcert.ProfileRegistry, wrprcValidator WRPRCVerifier) *X5CEnrichmentResult {
+	return EnrichX5CResponseWithProfilesContext(context.Background(), req, leaf, profiles, wrprcValidator)
+}
+
+// EnrichX5CResponseWithProfilesContext is EnrichX5CResponseWithProfiles under
+// ctx, which bounds the WRPRC verification (its status list fetch).
+func EnrichX5CResponseWithProfilesContext(ctx context.Context, req *authzen.EvaluationRequest, leaf *x509.Certificate, profiles *rpcert.ProfileRegistry, wrprcValidator WRPRCVerifier) *X5CEnrichmentResult {
 	result := &X5CEnrichmentResult{Decision: true}
 
 	// Validate certificate policy OIDs if required
@@ -214,7 +220,7 @@ func EnrichX5CResponseWithProfiles(req *authzen.EvaluationRequest, leaf *x509.Ce
 			}
 			return result
 		}
-		ent, err := wrprcValidator.VerifyWRPRC(context.Background(), []byte(wrprcToken))
+		ent, err := wrprcValidator.VerifyWRPRC(ctx, []byte(wrprcToken))
 		if err != nil {
 			result.Decision = false
 			result.FailureReason = map[string]interface{}{

@@ -177,6 +177,10 @@ func TestVerifyStatusListToken(t *testing.T) {
 	require.Equal(t, 1, bits)
 	require.Equal(t, []byte{0x02}, list)
 
+	// A fractional NumericDate in the future is accepted.
+	_, _, err = verifyStatusListToken(reg.statusList(t, 1, []byte{0}, map[string]interface{}{"exp": float64(now.Unix()) + 60.5}), reg.pool, testStatusURI, now)
+	require.NoError(t, err)
+
 	other := newTestRegistrar(t)
 	good := string(reg.statusList(t, 1, []byte{0}, nil))
 	parts := strings.Split(good, ".")
@@ -192,6 +196,10 @@ func TestVerifyStatusListToken(t *testing.T) {
 		"bad signature":   {[]byte(parts[0] + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString(make([]byte, 64))), reg.pool, "signature"},
 		"other list":      {reg.statusList(t, 1, []byte{0}, map[string]interface{}{"sub": "https://registrar.example.org/other.jwt"}), reg.pool, "is not the referenced URI"},
 		"expired":         {reg.statusList(t, 1, []byte{0}, map[string]interface{}{"exp": now.Add(-time.Minute).Unix()}), reg.pool, "expired"},
+		"exp zero":        {reg.statusList(t, 1, []byte{0}, map[string]interface{}{"exp": 0}), reg.pool, "expired"},
+		"exp negative":    {reg.statusList(t, 1, []byte{0}, map[string]interface{}{"exp": -5}), reg.pool, "expired"},
+		"exp null":        {reg.statusList(t, 1, []byte{0}, map[string]interface{}{"exp": nil}), reg.pool, "NumericDate"},
+		"exp a string":    {reg.statusList(t, 1, []byte{0}, map[string]interface{}{"exp": "tomorrow"}), reg.pool, "NumericDate"},
 		"bad bits":        {reg.statusList(t, 3, []byte{0}, nil), reg.pool, "bits must be"},
 		"critical header": {[]byte(signWithHeader(t, reg, map[string]interface{}{"crit": []string{"x"}})), reg.pool, "critical"},
 	}
@@ -343,6 +351,10 @@ func TestStatusListCacheExpiry(t *testing.T) {
 	require.Equal(t, now.Add(2*time.Minute), statusListCacheExpiry(tok(map[string]interface{}{"ttl": 120}), now))
 	require.Equal(t, now.Add(maxStatusListCacheTTL), statusListCacheExpiry(tok(map[string]interface{}{"ttl": 86400}), now))
 	require.Equal(t, now.Add(30*time.Second), statusListCacheExpiry(tok(map[string]interface{}{"ttl": 120, "exp": now.Add(30 * time.Second).Unix()}), now))
+	// ttl may be fractional, and a huge one is clamped before conversion.
+	require.Equal(t, now.Add(500*time.Millisecond), statusListCacheExpiry(tok(map[string]interface{}{"ttl": 0.5}), now))
+	require.Equal(t, now.Add(maxStatusListCacheTTL), statusListCacheExpiry(tok(map[string]interface{}{"ttl": 1e300}), now))
+	require.Equal(t, now.Add(defaultStatusListCacheTTL), statusListCacheExpiry(tok(map[string]interface{}{"ttl": -3}), now))
 }
 
 // In warn mode an undetermined status is accepted and reported; a VALID one
