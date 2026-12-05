@@ -648,18 +648,29 @@ func claimPathGrantsMetadata(grants []rpcert.ClaimPathGrant) ([]map[string]inter
 	out := make([]map[string]interface{}, 0, len(grants))
 	var scopes [][]string
 	index := map[string]int{}
+	// The grants of one credential share its Types slice, so a lookup by
+	// slice identity avoids rebuilding the content key for every claim.
+	type sliceID struct {
+		first *string
+		n     int
+	}
+	byIdentity := map[sliceID]int{}
 	for _, grant := range grants {
 		entry := map[string]interface{}{
 			"format": grant.Format,
 			"path":   append([]string(nil), grant.Path...),
 		}
 		if len(grant.Types) > 0 {
-			key := claimPathKey("", grant.Types, nil)
-			id, ok := index[key]
+			sid := sliceID{&grant.Types[0], len(grant.Types)}
+			id, ok := byIdentity[sid]
 			if !ok {
-				id = len(scopes)
-				index[key] = id
-				scopes = append(scopes, append([]string(nil), grant.Types...))
+				key := claimPathKey("", grant.Types, nil)
+				if id, ok = index[key]; !ok {
+					id = len(scopes)
+					index[key] = id
+					scopes = append(scopes, append([]string(nil), grant.Types...))
+				}
+				byIdentity[sid] = id
 			}
 			entry["type_scope"] = id
 		}

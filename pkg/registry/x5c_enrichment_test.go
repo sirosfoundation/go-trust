@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1704,4 +1705,39 @@ func TestClaimPathGrantsMetadata_TypeScopesRenderedOnce(t *testing.T) {
 	assert.Equal(t, 0, grants[1]["type_scope"])
 	assert.Equal(t, 1, grants[2]["type_scope"])
 	assert.NotContains(t, grants[3], "type_scope")
+}
+
+func TestClaimPathGrantsMetadata_EqualListsShareAScope(t *testing.T) {
+	_, scopes := claimPathGrantsMetadata([]rpcert.ClaimPathGrant{
+		{Format: "dc+sd-jwt", Path: []string{"a"}, Types: []string{"urn:x"}},
+		{Format: "dc+sd-jwt", Path: []string{"b"}, Types: []string{"urn:x"}},
+	})
+	assert.Len(t, scopes, 1, "independently allocated equal lists are one scope")
+}
+
+// The work per grant does not grow with the size of a type list its
+// credential shares: 1000 grants sharing 500 types allocate about as much
+// as 1000 grants sharing one.
+func TestClaimPathGrantsMetadata_SharedTypesAreNotReprocessedPerClaim(t *testing.T) {
+	grantsWith := func(nTypes int) []rpcert.ClaimPathGrant {
+		types := make([]string, nTypes)
+		for i := range types {
+			types[i] = fmt.Sprintf("urn:example:type:%06d", i)
+		}
+		grants := make([]rpcert.ClaimPathGrant, 1000)
+		for i := range grants {
+			grants[i] = rpcert.ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{fmt.Sprintf("c%d", i)}, Types: types}
+		}
+		return grants
+	}
+	allocated := func(grants []rpcert.ClaimPathGrant) uint64 {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		claimPathGrantsMetadata(grants)
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	small, large := allocated(grantsWith(1)), allocated(grantsWith(500))
+	assert.Less(t, large, small+(1<<20), "allocation grew with claims x types: %d vs %d bytes", large, small)
 }
