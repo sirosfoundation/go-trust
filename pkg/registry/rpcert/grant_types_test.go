@@ -3,6 +3,7 @@ package rpcert
 import (
 	"fmt"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -347,4 +348,23 @@ func TestGrantCoverage_FormatlessGrantsDoNotGrowTheCacheUnbounded(t *testing.T) 
 	assert.LessOrEqual(t, c.work, maxCoverageWork+1)
 	assert.Less(t, refs, maxCoverageWork)
 	assert.Less(t, len(c.memo), n, "the budget stops caching")
+}
+
+// A long client-supplied format over many claims must not be copied into
+// every cached key.
+func TestDetectOverRequestPaths_LongFormatIsNotCopiedPerClaim(t *testing.T) {
+	format := strings.Repeat("f", 100_000)
+	const n = 2000 // copying the format per claim retains ~200 MB
+	requested := make([]ClaimPathGrant, n)
+	for i := range requested {
+		requested[i] = ClaimPathGrant{Format: format, Path: []string{fmt.Sprintf("claim_%d", i)}, Types: []string{"urn:x"}}
+	}
+	ent := &RPEntitlements{AllowedClaimPaths: []ClaimPathGrant{{Format: "dc+sd-jwt", Path: []string{"given_name"}, Types: []string{"urn:x"}}}}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	res := DetectOverRequestPaths(ent, requested)
+	runtime.ReadMemStats(&after)
+	require.True(t, res.IsOverRequest)
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(32<<20))
 }

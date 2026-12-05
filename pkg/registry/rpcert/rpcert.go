@@ -437,7 +437,7 @@ func DetectOverRequestPaths(entitlements *RPEntitlements, requested []ClaimPathG
 // nothing more is cached: an over-request, never a widened grant.
 type grantCoverage struct {
 	grants   []ClaimPathGrant
-	memo     map[string]*pathCoverage
+	memo     map[coverageKey]*pathCoverage
 	sets     map[typeListID]map[string]bool
 	combined map[string]map[string]bool // union sets, by the lists they join
 	byPath   map[string][]int           // grant indices by path, built once
@@ -457,6 +457,14 @@ func (c *grantCoverage) spend(n int) bool {
 	}
 	c.work += n
 	return true
+}
+
+// coverageKey names one (format, path). The format field shares the
+// request's string rather than copying it into each key, so a long format
+// across many claims costs nothing per claim.
+type coverageKey struct {
+	format string
+	path   string
 }
 
 // typeListID identifies a Types slice: the grants of one credential share it.
@@ -612,7 +620,7 @@ func (c *grantCoverage) set(list []string) map[string]bool {
 // references it keeps.
 func (c *grantCoverage) coverage(format string, path []string) *pathCoverage {
 	pk := pathKey(path)
-	k := strconv.Itoa(len(format)) + ":" + format + pk
+	k := coverageKey{format: format, path: pk}
 	if pc, ok := c.memo[k]; ok {
 		return pc
 	}
@@ -649,7 +657,7 @@ func (c *grantCoverage) coverage(format string, path []string) *pathCoverage {
 		}
 	}
 	if c.memo == nil {
-		c.memo = make(map[string]*pathCoverage)
+		c.memo = make(map[coverageKey]*pathCoverage)
 	}
 	c.memo[k] = pc
 	return pc
