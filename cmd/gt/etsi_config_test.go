@@ -31,6 +31,8 @@ func TestETSITSLConfigCarriesEveryConfiguredField(t *testing.T) {
 		LOTLSignerBundle:   "/etc/trust/lotl-signers.pem",
 		RequireSignature:   true,
 		FollowPivots:       true,
+
+		WRPRCStatusUndetermined: "warn",
 	}
 
 	got := etsiTSLConfig(cfg, nil, nil)
@@ -68,6 +70,9 @@ func TestETSITSLConfigCarriesEveryConfiguredField(t *testing.T) {
 	}
 	if !got.FollowPivots {
 		t.Error("FollowPivots was not carried across")
+	}
+	if got.WRPRCStatusUndetermined != "warn" {
+		t.Errorf("WRPRCStatusUndetermined = %q, want warn", got.WRPRCStatusUndetermined)
 	}
 	if got.Name != cfg.Name || got.Description != cfg.Description {
 		t.Errorf("Name/Description = %q/%q, want %q/%q", got.Name, got.Description, cfg.Name, cfg.Description)

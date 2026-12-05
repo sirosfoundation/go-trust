@@ -217,6 +217,12 @@ type ETSIRegistryConfig struct {
 	// WRPRCServiceStatuses restricts the WRPRC registrar services further by
 	// status. Empty means granted-status services only (the policy default).
 	WRPRCServiceStatuses []string `yaml:"wrprc_service_statuses,omitempty"`
+	// WRPRCStatusUndetermined is what happens to a WRPRC that references a
+	// status list whose status cannot be determined (unreachable,
+	// unverifiable or unreadable list): "deny" (the default) or "warn"
+	// (accept, with a wrprc_status_warning in the response). A revoked or
+	// suspended WRPRC is refused either way.
+	WRPRCStatusUndetermined string `yaml:"wrprc_status_undetermined,omitempty"`
 }
 
 // WhitelistRegistryConfig contains whitelist registry configuration.
@@ -428,6 +434,12 @@ type LoTERegistryConfig struct {
 	// self-sign registration claims. Empty means no registrar anchors are
 	// configured, and a presented WRPRC fails closed.
 	WRPRCSchemeTypes []string `yaml:"wrprc_scheme_types,omitempty"`
+	// WRPRCStatusUndetermined is what happens to a WRPRC that references a
+	// status list whose status cannot be determined (unreachable,
+	// unverifiable or unreadable list): "deny" (the default) or "warn"
+	// (accept, with a wrprc_status_warning in the response). A revoked or
+	// suspended WRPRC is refused either way.
+	WRPRCStatusUndetermined string `yaml:"wrprc_status_undetermined,omitempty"`
 	// RequireRole denies requests, for directly listed entities as well as
 	// CA-anchored chains, without a role that resolves to LoTE types.
 	RequireRole bool `yaml:"require_role,omitempty"`
@@ -914,6 +926,9 @@ func (c *Config) Validate() error {
 		if c.Registries.ETSI.RequireSignature && c.Registries.ETSI.LOTLSignerBundle == "" {
 			return fmt.Errorf("ETSI registry: lotl_signer_bundle is required when require_signature is true")
 		}
+		if err := validateWRPRCStatusUndetermined(c.Registries.ETSI.WRPRCStatusUndetermined); err != nil {
+			return fmt.Errorf("ETSI registry: %w", err)
+		}
 	}
 
 	// Validate LoTE registry configuration: signature verification without
@@ -921,6 +936,9 @@ func (c *Config) Validate() error {
 	if l := c.Registries.LoTE; l != nil && l.Enabled {
 		if l.VerifyJWS && l.TrustAnchorBundle == "" {
 			return fmt.Errorf("LoTE registry: trust_anchor_bundle is required when verify_jws is true")
+		}
+		if err := validateWRPRCStatusUndetermined(l.WRPRCStatusUndetermined); err != nil {
+			return fmt.Errorf("LoTE registry: %w", err)
 		}
 	}
 
@@ -1037,6 +1055,15 @@ func quoteAll(names []string) []string {
 		out[i] = fmt.Sprintf("%q", n)
 	}
 	return out
+}
+
+// validateWRPRCStatusUndetermined accepts "", "deny" and "warn".
+func validateWRPRCStatusUndetermined(v string) error {
+	switch v {
+	case "", "deny", "warn":
+		return nil
+	}
+	return fmt.Errorf("wrprc_status_undetermined %q is invalid: must be \"deny\" or \"warn\"", v)
 }
 
 // validate rejects an unknown path_len_mode, a negative path_len_override, and
