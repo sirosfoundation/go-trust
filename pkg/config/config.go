@@ -1034,26 +1034,25 @@ func (c *Config) validateMappedActionsHavePolicies() error {
 		return nil
 	}
 
-	// ResolvedActions lower-cases explicit actions while policies are looked
-	// up by the exact name, so an explicit action is covered under either
-	// spelling.
-	spelled := map[string][]string{}
-	for action := range wc.Actions {
-		lower := strings.ToLower(action)
-		spelled[lower] = append(spelled[lower], action)
-	}
 	hasPolicy := func(name string) bool {
 		// A null entry (credential-issuer: ~) defines no policy.
 		p, ok := c.Policies.Policies[name]
 		return ok && p != nil
 	}
+	// Policies are looked up by the exact action name, so each explicit
+	// spelling needs a policy of its own. ResolvedActions lower-cases
+	// explicit actions; what it adds beyond them are the legacy defaults,
+	// checked separately.
+	explicit := map[string]bool{}
 	var missing []string
-	for action := range actions {
-		covered := hasPolicy(action)
-		for _, raw := range spelled[action] {
-			covered = covered || hasPolicy(raw)
+	for action := range wc.Actions {
+		explicit[strings.ToLower(action)] = true
+		if !hasPolicy(action) {
+			missing = append(missing, action)
 		}
-		if !covered {
+	}
+	for action := range actions {
+		if !explicit[action] && !hasPolicy(action) {
 			missing = append(missing, action)
 		}
 	}

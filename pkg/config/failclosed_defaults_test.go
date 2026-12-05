@@ -157,6 +157,25 @@ func TestValidateAcceptsAMixedCaseActionWithItsPolicy(t *testing.T) {
 	}
 }
 
+// Each explicit spelling is looked up exactly at request time, so a policy
+// for one spelling does not cover the other.
+func TestValidateChecksEachExplicitSpelling(t *testing.T) {
+	c := validBaseConfig()
+	c.Registries.Whitelist = &WhitelistRegistryConfig{
+		Enabled: true,
+		Actions: map[string]string{"Credential-Issuer": "pid-issuers", "credential-issuer": "pid-issuers"},
+	}
+	c.Policies.DefaultPolicy = "default"
+	c.Policies.Policies = map[string]*PolicyConfig{
+		"default":           {Constraints: &PolicyConstraintsConfig{RequireKeyBinding: true}},
+		"credential-issuer": {Constraints: &PolicyConstraintsConfig{RequireKeyBinding: true}},
+	}
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), `"Credential-Issuer"`) {
+		t.Fatalf("a spelling without its own policy was accepted: %v", err)
+	}
+}
+
 // Opting out of fail-closed is a deliberate choice to use default_policy for
 // unmatched actions, so the startup check must not then refuse to start.
 func TestValidateAllowsMappedActionsWhenFallbackIsChosen(t *testing.T) {
