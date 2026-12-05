@@ -1195,6 +1195,47 @@ func TestEnrichX5CResponse_WRPRCServiceIdentifierBinds(t *testing.T) {
 	assert.True(t, result.Decision)
 }
 
+func TestEnrichX5CResponse_WRPRCServiceBoundDeniesAWRPACWithoutService(t *testing.T) {
+	// A WRPRC issued for one service must not bind to a WRPAC of the same
+	// organization that names no service at all.
+	claims := wrprcClaims("")
+	claims["service_identifier"] = "https://services.example/a"
+	token, validator := mintWRPRC(t, claims)
+	leaf := wrpacLeaf(t, "LEIXG-FRONTED")
+	req := &authzen.EvaluationRequest{Context: map[string]interface{}{"wrprc": token}}
+	result := EnrichX5CResponseWithProfiles(req, leaf, rpcert.DefaultProfileRegistry(), validator)
+	assert.False(t, result.Decision)
+	require.NotNil(t, result.FailureReason)
+	assert.Contains(t, result.FailureReason["error"], "service identifier does not bind")
+	assert.Contains(t, result.FailureReason["wrprc"], "the WRPAC carries none")
+}
+
+func TestEnrichX5CResponse_WRPRCServiceBindingReadsTheLeafWithoutProfiles(t *testing.T) {
+	// The service identifier is read from the leaf itself: without a
+	// profile registry (so no identity map), a mismatching service still
+	// denies and the matching one still binds.
+	claims := wrprcClaims("")
+	claims["service_identifier"] = "https://services.example/a"
+	token, validator := mintWRPRC(t, claims)
+	req := &authzen.EvaluationRequest{Context: map[string]interface{}{"wrprc": token}}
+
+	leafForB := makeVIDCert(t, vidCertOpts{
+		orgID:     "LEIXG-FRONTED",
+		policy:    rpcert.OIDNCPLegalPerson,
+		serviceID: "https://services.example/b",
+	})
+	result := EnrichX5CResponseWithProfiles(req, leafForB, nil, validator)
+	assert.False(t, result.Decision)
+
+	leafForA := makeVIDCert(t, vidCertOpts{
+		orgID:     "LEIXG-FRONTED",
+		policy:    rpcert.OIDNCPLegalPerson,
+		serviceID: "https://services.example/a",
+	})
+	result = EnrichX5CResponseWithProfiles(req, leafForA, nil, validator)
+	assert.True(t, result.Decision, "%v", result.FailureReason)
+}
+
 func TestEnrichX5CResponse_WRPRCIntermediatedDistinctServiceIDsAllow(t *testing.T) {
 	// The service-identifier binding distinguishes services of ONE
 	// organization: an intermediated presentation legitimately carries

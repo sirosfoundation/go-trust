@@ -2,6 +2,9 @@ package rpcert
 
 import (
 	"context"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
 	"testing"
 
@@ -262,9 +265,16 @@ func TestCheckWRPACWRPRCServiceBinding_Mismatch(t *testing.T) {
 }
 
 func TestCheckWRPACWRPRCServiceBinding_WRPACAbsent(t *testing.T) {
-	// WRPAC has no service_identifier (strict ETSI cert, Anna's case) — skip check.
+	// The WRPRC is bound to a service and the WRPAC names none: a WRPAC of
+	// the same organisation without the attribute must not take over a
+	// service-bound WRPRC, so the check fails closed.
 	ent := &RPEntitlements{ServiceIdentifier: "https://pts.se/service/registry"}
-	assert.NoError(t, CheckWRPACWRPRCServiceBinding("", ent))
+	err := CheckWRPACWRPRCServiceBinding("", ent)
+	require.Error(t, err)
+	var sbe *ServiceBindingError
+	require.ErrorAs(t, err, &sbe)
+	assert.Empty(t, sbe.WRPACServiceID)
+	assert.Contains(t, err.Error(), "the WRPAC carries none")
 }
 
 func TestCheckWRPACWRPRCServiceBinding_WRPRCAbsent(t *testing.T) {
@@ -299,4 +309,15 @@ func TestErrCodeServiceBindingFailed(t *testing.T) {
 	e := NewTrustEvaluationError(ErrCodeServiceBindingFailed, "service mismatch", nil)
 	assert.Equal(t, ErrCodeServiceBindingFailed, e.Code)
 	assert.Contains(t, e.Error(), "SERVICE_BINDING_FAILED")
+}
+
+func TestWRPACServiceIdentifier(t *testing.T) {
+	assert.Empty(t, WRPACServiceIdentifier(nil))
+
+	cert := &x509.Certificate{}
+	cert.Subject.Names = []pkix.AttributeTypeAndValue{{Type: asn1.ObjectIdentifier{2, 5, 4, 97}, Value: "LEIXG-X"}}
+	assert.Empty(t, WRPACServiceIdentifier(cert))
+
+	cert.Subject.Names = append(cert.Subject.Names, pkix.AttributeTypeAndValue{Type: oidWRPACServiceIdentifierASN1, Value: "https://services.example/a"})
+	assert.Equal(t, "https://services.example/a", WRPACServiceIdentifier(cert))
 }

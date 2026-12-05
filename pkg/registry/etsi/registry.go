@@ -139,6 +139,18 @@ type TSLConfig struct {
 	// status. Empty means granted-status services only (the policy default).
 	WRPRCServiceStatuses []string
 
+	// WRPRCStatusUndetermined is what happens to a WRPRC that references a
+	// status list whose status cannot be determined (unreachable,
+	// unverifiable or unreadable list): "deny" (the default when empty) or
+	// "warn" (accept, with a wrprc_status_warning in the response). A
+	// revoked or suspended WRPRC is refused either way.
+	WRPRCStatusUndetermined string
+
+	// WRPRCStatusFetcher fetches WRPRC status list tokens. Nil means an
+	// SSRF-safe HTTP fetcher with FetchTimeout and a short cache when
+	// AllowNetworkAccess is set, and no fetcher otherwise.
+	WRPRCStatusFetcher registry.StatusListFetcher
+
 	// Now returns the current time for freshness checks. Defaults to time.Now.
 	Now func() time.Time
 
@@ -161,6 +173,7 @@ type TSLRegistry struct {
 	sourceFiles []string
 	lotlSigners []*x509.Certificate // LOTL signer certificates for signature verification
 	profiles    *rpcert.ProfileRegistry
+	wrprcStatus registry.WRPRCStatusConfig
 	mu          sync.RWMutex
 	healthy     bool
 	lastError   error
@@ -186,11 +199,23 @@ func NewTSLRegistry(cfg TSLConfig) (*TSLRegistry, error) {
 	if cfg.UserAgent == "" {
 		cfg.UserAgent = "Go-Trust/1.0 TSL Registry (+https://github.com/sirosfoundation/go-trust)"
 	}
+	warn, err := registry.ParseWRPRCStatusUndetermined(cfg.WRPRCStatusUndetermined)
+	if err != nil {
+		return nil, err
+	}
+	// Without network access there is no default fetcher: a WRPRC status
+	// list is then undetermined (denied unless wrprc_status_undetermined is
+	// warn), never fetched behind the configuration's back.
+	fetcher := cfg.WRPRCStatusFetcher
+	if fetcher == nil && cfg.AllowNetworkAccess {
+		fetcher = registry.NewHTTPStatusListFetcher(cfg.FetchTimeout)
+	}
 
 	r := &TSLRegistry{
-		config:   cfg,
-		profiles: rpcert.DefaultProfileRegistry(),
-		stopCh:   make(chan struct{}),
+		config:      cfg,
+		profiles:    rpcert.DefaultProfileRegistry(),
+		wrprcStatus: registry.WRPRCStatusConfig{Fetcher: fetcher, UndeterminedWarn: warn},
+		stopCh:      make(chan struct{}),
 	}
 
 	if err := r.load(); err != nil {
@@ -924,6 +949,18 @@ func (r *TSLRegistry) buildFilteredCertPoolFor(serviceTypes, serviceStatuses []s
 	return filteredPool, filterDesc
 }
 
+// enrich runs the post-validation enrichment (profile and WRPRC checks) with
+// r.mu released: the WRPRC status check may fetch over the network, and a
+// read lock held through it would stall reloads and, behind a waiting
+// reload, every other evaluation. The verifier and profiles are taken under
+// the lock first. Callers hold r.mu.RLock, which is held again on return.
+func (r *TSLRegistry) enrich(ctx context.Context, req *authzen.EvaluationRequest, leaf *x509.Certificate) *registry.X5CEnrichmentResult {
+	verifier, profiles := r.wrprcVerifier(), r.profiles
+	r.mu.RUnlock()
+	defer r.mu.RLock()
+	return registry.EnrichX5CResponseWithProfilesContext(ctx, req, leaf, profiles, verifier)
+}
+
 // wrprcVerifier returns the WRPRC verifier over REGISTRAR-authorized anchors:
 // TSL services of the configured WRPRC service types (and statuses). Never
 // the unfiltered pool — that mixes Access CAs and every other role, and an
@@ -939,7 +976,7 @@ func (r *TSLRegistry) wrprcVerifier() registry.WRPRCVerifier {
 	if pool == nil {
 		return nil
 	}
-	return registry.NewAnchoredWRPRCVerifier(pool)
+	return registry.NewAnchoredWRPRCVerifierWithStatus(pool, r.wrprcStatus)
 }
 
 // extractCredentialTypes extracts credential_types from request context.
@@ -1218,10 +1255,7 @@ func (r *TSLRegistry) Evaluate(ctx context.Context, req *authzen.EvaluationReque
 	addCredentialTypesToReason(reason, credentialTypes)
 
 	// Post-chain-validation enrichment: cert policy OID check + RP identity extraction
-	enrichment := registry.EnrichX5CResponseWithProfiles(
-		req, certs[0], r.profiles,
-		r.wrprcVerifier(),
-	)
+	enrichment := r.enrich(ctx, req, certs[0])
 	if !enrichment.Decision {
 		for k, v := range enrichment.FailureReason {
 			reason[k] = v

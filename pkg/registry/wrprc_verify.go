@@ -44,14 +44,51 @@ func NewAnchoredWRPRCVerifier(roots *x509.CertPool) WRPRCVerifier {
 	return &anchoredWRPRCVerifier{roots: roots}
 }
 
+// WRPRCStatusConfig is how a WRPRC's revocation status is checked: the Token
+// Status List its status claim references (TS 119 475 Table 7).
+type WRPRCStatusConfig struct {
+	// Fetcher fetches the status list token. Nil means the status of a WRPRC
+	// that references one can never be determined.
+	Fetcher StatusListFetcher
+	// UndeterminedWarn accepts a WRPRC whose status could not be determined
+	// (unreachable, unverifiable or unreadable list), with a warning in the
+	// response. By default such a WRPRC is refused. A revoked or suspended
+	// WRPRC is refused either way.
+	UndeterminedWarn bool
+}
+
+// NewAnchoredWRPRCVerifierWithStatus is NewAnchoredWRPRCVerifier that also
+// checks the status list a WRPRC references. The status list token must be
+// signed by a certificate anchoring in the same roots as the WRPRC.
+//
+// NewAnchoredWRPRCVerifier is this with no fetcher: a WRPRC carrying a status
+// reference is then refused, since its status cannot be determined.
+func NewAnchoredWRPRCVerifierWithStatus(roots *x509.CertPool, status WRPRCStatusConfig) WRPRCVerifier {
+	return &anchoredWRPRCVerifier{roots: roots, status: status}
+}
+
+// ParseWRPRCStatusUndetermined maps the configured handling of an
+// undetermined WRPRC status — "deny" (the default, also for "") or "warn" —
+// to WRPRCStatusConfig.UndeterminedWarn.
+func ParseWRPRCStatusUndetermined(v string) (warn bool, err error) {
+	switch v {
+	case "", "deny":
+		return false, nil
+	case "warn":
+		return true, nil
+	}
+	return false, fmt.Errorf("wrprc_status_undetermined must be \"deny\" or \"warn\", got %q", v)
+}
+
 type anchoredWRPRCVerifier struct {
-	roots *x509.CertPool
+	roots  *x509.CertPool
+	status WRPRCStatusConfig
 }
 
 // VerifyWRPRC evaluates a compact-serialization rc-wrp+jwt: the header typ,
 // the x5c chain against the anchors, the JWS signature under the anchored
 // leaf's public key (RFC 7518), the payload claims, and the validity period.
-func (v *anchoredWRPRCVerifier) VerifyWRPRC(_ context.Context, token []byte) (*rpcert.RPEntitlements, error) {
+func (v *anchoredWRPRCVerifier) VerifyWRPRC(ctx context.Context, token []byte) (*rpcert.RPEntitlements, error) {
 	if v.roots == nil {
 		return nil, fmt.Errorf("wrprc: no registrar trust anchors configured")
 	}
@@ -137,8 +174,51 @@ func (v *anchoredWRPRCVerifier) VerifyWRPRC(_ context.Context, token []byte) (*r
 	if now.After(*ent.ValidUntil) {
 		return nil, fmt.Errorf("wrprc: expired (exp %s)", ent.ValidUntil.Format(time.RFC3339))
 	}
+	// The revocation status, when the WRPRC references a status list. A
+	// WRPRC that names none stays as before (StatusUnknown).
+	if ref, ok := ent.StatusReference(); ok {
+		if err := v.checkStatus(ctx, ent, ref); err != nil {
+			return nil, err
+		}
+		// The lookup can take a while: the WRPRC must still be current.
+		if time.Now().After(*ent.ValidUntil) {
+			return nil, fmt.Errorf("wrprc: expired during the status check (exp %s)", ent.ValidUntil.Format(time.RFC3339))
+		}
+	}
 	ent.Raw = trimmed
 	return ent, nil
+}
+
+// checkStatus resolves the WRPRC's status list entry. VALID marks the
+// registration registered; INVALID and SUSPENDED refuse the WRPRC; anything
+// undetermined refuses it unless UndeterminedWarn is set, in which case the
+// status stays StatusUnknown and the enrichment reports a warning.
+func (v *anchoredWRPRCVerifier) checkStatus(ctx context.Context, ent *rpcert.RPEntitlements, ref rpcert.StatusReference) error {
+	checker := &statusListChecker{roots: v.roots, fetcher: v.status.Fetcher}
+	value, cause := checker.statusValue(ctx, ref)
+	if cause == nil {
+		switch value {
+		case statusValid:
+			ent.RegistrationStatus = rpcert.StatusRegistered
+			return nil
+		case statusInvalid:
+			ent.RegistrationStatus = rpcert.StatusRevoked
+			return fmt.Errorf("wrprc: revoked (status list %s, index %d)", ref.URI, ref.Index)
+		case statusSuspended:
+			ent.RegistrationStatus = rpcert.StatusSuspended
+			return fmt.Errorf("wrprc: suspended (status list %s, index %d)", ref.URI, ref.Index)
+		}
+		cause = fmt.Errorf("status list: status value 0x%02x is not one this verifier interprets", value)
+	}
+	mode := rpcert.RevocationFail
+	if v.status.UndeterminedWarn {
+		mode = rpcert.RevocationWarn
+	}
+	if d := mode.Evaluate(rpcert.RevocationUndetermined, "the WRPRC"); !d.Allowed {
+		return fmt.Errorf("wrprc: %s: %w", d.Reason, cause)
+	}
+	ent.RegistrationStatus = rpcert.StatusUnknown
+	return nil
 }
 
 // ParseJWSX5CChain parses the base64-encoded DER certificate chain from a

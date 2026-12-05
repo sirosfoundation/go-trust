@@ -52,9 +52,10 @@ type X5CEnrichmentResult struct {
 	// Empty for certificates that do not carry this attribute (e.g. Anna's certs
 	// following strict ETSI TS 119 411-8 v1.1.1 which does not define this OID).
 	//
-	// When non-empty, callers should additionally invoke
+	// Callers binding a WRPRC should additionally invoke
 	// rpcert.CheckWRPACWRPRCServiceBinding(WRPACServiceID, wrprc) after the
-	// organisation-level binding check.
+	// organisation-level binding check; it fails when the WRPRC names a
+	// service and this is empty.
 	WRPACServiceID string
 
 	// WRPRCEntitlements holds the parsed and validated entitlements of the
@@ -68,6 +69,11 @@ type X5CEnrichmentResult struct {
 	// presentation actually being made (direct RPRC_16, or the Table 10
 	// `act` intermediary binding).
 	WRPRCEntitlements *rpcert.RPEntitlements
+
+	// WRPRCStatusWarning is set when a WRPRC referencing a status list was
+	// accepted although its status could not be determined (the
+	// wrprc_status_undetermined: warn configuration).
+	WRPRCStatusWarning string
 
 	// VerifierIDs are the verifier identifiers derived from the verified leaf
 	// certificate, for the types the policy enabled (return_verifier_ids). It is
@@ -106,6 +112,12 @@ func EnrichX5CResponse(req *authzen.EvaluationRequest, leaf *x509.Certificate) *
 // registration certificate must not wave it through. See WRPRCVerifier and
 // NewAnchoredWRPRCVerifier.
 func EnrichX5CResponseWithProfiles(req *authzen.EvaluationRequest, leaf *x509.Certificate, profiles *rpcert.ProfileRegistry, wrprcValidator WRPRCVerifier) *X5CEnrichmentResult {
+	return EnrichX5CResponseWithProfilesContext(context.Background(), req, leaf, profiles, wrprcValidator)
+}
+
+// EnrichX5CResponseWithProfilesContext is EnrichX5CResponseWithProfiles under
+// ctx, which bounds the WRPRC verification (its status list fetch).
+func EnrichX5CResponseWithProfilesContext(ctx context.Context, req *authzen.EvaluationRequest, leaf *x509.Certificate, profiles *rpcert.ProfileRegistry, wrprcValidator WRPRCVerifier) *X5CEnrichmentResult {
 	result := &X5CEnrichmentResult{Decision: true}
 
 	// Validate certificate policy OIDs if required
@@ -209,7 +221,7 @@ func EnrichX5CResponseWithProfiles(req *authzen.EvaluationRequest, leaf *x509.Ce
 			}
 			return result
 		}
-		ent, err := wrprcValidator.VerifyWRPRC(context.Background(), []byte(wrprcToken))
+		ent, err := wrprcValidator.VerifyWRPRC(ctx, []byte(wrprcToken))
 		if err != nil {
 			result.Decision = false
 			result.FailureReason = map[string]interface{}{
@@ -219,6 +231,10 @@ func EnrichX5CResponseWithProfiles(req *authzen.EvaluationRequest, leaf *x509.Ce
 			return result
 		}
 		result.WRPRCEntitlements = ent
+		if ent.StatusListURI != "" && ent.RegistrationStatus != rpcert.StatusRegistered {
+			result.WRPRCStatusWarning = "the WRPRC's revocation status could not be determined; " +
+				"this is not evidence that it is valid"
+		}
 
 		if ent.ActingIntermediary != "" {
 			// An intermediated presentation (Table 10 `act`, GEN-5.2.4-09):
@@ -266,14 +282,18 @@ func EnrichX5CResponseWithProfiles(req *authzen.EvaluationRequest, leaf *x509.Ce
 			return result
 		}
 		// The service-identifier binding (the Santesson convention,
-		// OIDWRPACServiceIdentifier): when both sides carry one they must
-		// match, or a certificate for service A reuses a WRPRC issued for
-		// service B within the same organization. DIRECT presentations
-		// only: the helper distinguishes services of ONE organization, and
-		// an intermediated presentation legitimately carries the
-		// INTERMEDIARY's service identifier beside the FRONTED RP's.
+		// OIDWRPACServiceIdentifier): a WRPRC that names a service binds
+		// only to a WRPAC carrying the same service identifier, or a
+		// certificate for service A — or one naming no service — reuses a
+		// WRPRC issued for service B within the same organization. The
+		// identifier is read from the leaf itself, not from the matched
+		// profile's identity map, so an unmatched profile cannot skip the
+		// check. DIRECT presentations only: the helper distinguishes
+		// services of ONE organization, and an intermediated presentation
+		// legitimately carries the INTERMEDIARY's service identifier beside
+		// the FRONTED RP's.
 		if ent.ActingIntermediary == "" {
-			if err := rpcert.CheckWRPACWRPRCServiceBinding(result.WRPACServiceID, ent); err != nil {
+			if err := rpcert.CheckWRPACWRPRCServiceBinding(rpcert.WRPACServiceIdentifier(leaf), ent); err != nil {
 				result.Decision = false
 				result.FailureReason = map[string]interface{}{
 					"error": "the presenting WRPAC's service identifier does not bind to the WRPRC",
@@ -455,8 +475,9 @@ func ApplyEnrichmentToResponse(resp *authzen.EvaluationResponse, enrichment *X5C
 			// mdoc grant for [namespace, age_over_18] flattens to the
 			// namespace alone, and a consumer cannot distinguish it from a
 			// grant for [namespace, portrait] without the full paths.
-			"allowed_attributes": ent.AllowedAttributes,
-			"privacy_policy_uri": ent.PrivacyPolicyURI,
+			"allowed_attributes":  ent.AllowedAttributes,
+			"privacy_policy_uri":  ent.PrivacyPolicyURI,
+			"registration_status": string(ent.RegistrationStatus),
 		}
 		grants, scopes := claimPathGrantsMetadata(ent.AllowedClaimPaths)
 		wrprcMD["allowed_claim_paths"] = grants
@@ -481,6 +502,10 @@ func ApplyEnrichmentToResponse(resp *authzen.EvaluationResponse, enrichment *X5C
 	// validation failed, never from a failed enrichment.
 	if resp.Decision && enrichment.Decision && enrichment.ProfileValidationError == "" {
 		resp.Context.VerifierIDs = append(resp.Context.VerifierIDs, enrichment.VerifierIDs...)
+	}
+
+	if enrichment.WRPRCStatusWarning != "" {
+		resp.Context.Reason["wrprc_status_warning"] = enrichment.WRPRCStatusWarning
 	}
 
 	// Add profile validation warnings if any

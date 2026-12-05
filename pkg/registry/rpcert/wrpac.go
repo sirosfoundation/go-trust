@@ -35,9 +35,10 @@
 // This implementation extracts the service identifier from the Subject DN
 // (under OIDWRPACServiceIdentifier) when present and surfaces it as
 // "service_identifier" in the identity map. The binding check in
-// CheckWRPACWRPRCServiceBinding is optional: it only enforces the match when
-// both sides carry the claim. Deployments following strict ETSI TS 119 411-8
-// (no service_identifier) continue to work unchanged.
+// CheckWRPACWRPRCServiceBinding applies when the WRPRC carries the claim, and
+// then requires the WRPAC to carry the same value. Deployments following
+// strict ETSI TS 119 411-8 (no service_identifier on either side) continue to
+// work unchanged.
 //
 // TODO(etsi): Replace OIDWRPACServiceIdentifier with the formally assigned OID
 // once ETSI publishes the update to TS 119 411-8 or TS 119 475. Track via:
@@ -96,9 +97,8 @@ const (
 // assigned an OID for this attribute.
 //
 // Value semantics: a URI that identifies the specific service the WRPAC was
-// issued for. When present in a WRPAC and in the corresponding WRPRC JWT
-// ("service_identifier" claim), the values MUST match (see
-// CheckWRPACWRPRCServiceBinding).
+// issued for. When the WRPRC JWT carries a "service_identifier" claim, the
+// WRPAC MUST carry the same value (see CheckWRPACWRPRCServiceBinding).
 //
 // Proposed by Stefan Santesson (PTS Sweden) as a de-facto interoperability
 // convention pending ETSI standardisation.
@@ -270,6 +270,16 @@ func (p *WRPACProfile) ExtractIdentity(credential interface{}) (map[string]inter
 	}
 
 	return identity, nil
+}
+
+// WRPACServiceIdentifier returns the service_identifier Subject attribute
+// (OIDWRPACServiceIdentifier) of an access certificate, or "" when it carries
+// none. It reads the certificate directly, whether or not a profile matched.
+func WRPACServiceIdentifier(cert *x509.Certificate) string {
+	if cert == nil {
+		return ""
+	}
+	return extractSubjectAttribute(cert, oidWRPACServiceIdentifierASN1)
 }
 
 // extractSubjectAttribute returns the string value of the first Subject DN
