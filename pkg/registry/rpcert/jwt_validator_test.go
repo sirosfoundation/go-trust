@@ -106,13 +106,8 @@ func annexCPayload() wrprcPayload {
 			},
 		},
 		PublicBody: false,
-		Status: &wrprcStatus{
-			StatusList: struct {
-				Idx int    `json:"idx"`
-				URI string `json:"uri"`
-			}{Idx: 0, URI: "https://example.com/statuslists/1"},
-		},
-		Act: &wrprcAct{Sub: "DE:EX-987654381"},
+		Status:     json.RawMessage(`{"status_list":{"idx":0,"uri":"https://example.com/statuslists/1"}}`),
+		Act:        &wrprcAct{Sub: "DE:EX-987654381"},
 	}
 }
 

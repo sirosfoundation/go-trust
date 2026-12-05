@@ -115,10 +115,11 @@ func ParseWRPRCClaims(payload []byte) (*RPEntitlements, error) {
 		ent.ActingIntermediary = p.Act.Sub
 	}
 
-	if p.Status != nil {
-		ent.StatusListURI = p.Status.StatusList.URI
-		ent.StatusListIndex = p.Status.StatusList.Idx
+	uri, idx, err := parseWRPRCStatus(p.Status)
+	if err != nil {
+		return nil, err
 	}
+	ent.StatusListURI, ent.StatusListIndex = uri, idx
 
 	ent.AllowedAttributes = topLevelClaimNames(p.Credentials)
 	ent.AllowedClaimPaths = claimPathGrants(p.Credentials)
@@ -188,8 +189,8 @@ type wrprcPayload struct {
 	ProvidedAttestations []wrprcCredential `json:"provided_attestations,omitempty"`
 	ProvidesAttestations []wrprcCredential `json:"provides_attestations,omitempty"`
 
-	Status *wrprcStatus `json:"status,omitempty"`
-	Act    *wrprcAct    `json:"act,omitempty"`
+	Status json.RawMessage `json:"status,omitempty"`
+	Act    *wrprcAct       `json:"act,omitempty"`
 }
 
 // wrprcSub is the sub claim in either of the two shapes Registrars emit.
@@ -261,10 +262,38 @@ type wrprcClaim struct {
 // wrprcStatus holds the status claim carrying the Token Status List
 // reference used for WRPRC revocation (Table 7).
 type wrprcStatus struct {
-	StatusList struct {
-		Idx int    `json:"idx"`
+	StatusList *struct {
+		Idx *int   `json:"idx"`
 		URI string `json:"uri"`
 	} `json:"status_list"`
+}
+
+// parseWRPRCStatus reads the status claim. An absent claim is no status
+// reference (""). A present one must be a complete reference — a status_list
+// with a non-empty uri and an explicit non-negative idx — or the WRPRC is
+// malformed: a partial claim must not read as "no status" (skipping the
+// check) or as index 0 (checking another entry).
+func parseWRPRCStatus(raw json.RawMessage) (string, int, error) {
+	if len(raw) == 0 {
+		return "", 0, nil
+	}
+	var s *wrprcStatus
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", 0, fmt.Errorf("wrprc: parsing status: %w", err)
+	}
+	switch {
+	case s == nil:
+		return "", 0, fmt.Errorf("wrprc: status is null")
+	case s.StatusList == nil:
+		return "", 0, fmt.Errorf("wrprc: status carries no status_list")
+	case s.StatusList.URI == "":
+		return "", 0, fmt.Errorf("wrprc: status.status_list has no uri")
+	case s.StatusList.Idx == nil:
+		return "", 0, fmt.Errorf("wrprc: status.status_list has no idx")
+	case *s.StatusList.Idx < 0:
+		return "", 0, fmt.Errorf("wrprc: status.status_list.idx %d is negative", *s.StatusList.Idx)
+	}
+	return s.StatusList.URI, *s.StatusList.Idx, nil
 }
 
 // wrprcAct holds the act claim identifying an intermediary

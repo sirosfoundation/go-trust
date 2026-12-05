@@ -741,6 +741,7 @@ func configureRegistriesFromConfig(cfg *config.Config, registryMgr *registry.Reg
 			Logger:              slog.Default(),
 			CryptoExt:           cryptoExt,
 		}
+		loteConfig.WRPRCStatusUndetermined = loteCfg.WRPRCStatusUndetermined
 
 		if err := applyLoTETrustAnchors(loteCfg, &loteConfig); err != nil {
 			logger.Fatal("Invalid LoTE trust anchor configuration",
@@ -1521,6 +1522,7 @@ func etsiTSLConfig(etsiCfg *config.ETSIRegistryConfig, cryptoExt *gocryptoutil.E
 		WRPRCServiceTypes:    etsiCfg.WRPRCServiceTypes,
 		WRPRCServiceStatuses: etsiCfg.WRPRCServiceStatuses,
 	}
+	tslConfig.WRPRCStatusUndetermined = etsiCfg.WRPRCStatusUndetermined
 
 	if etsiCfg.FetchTimeout != "" {
 		if timeout, err := time.ParseDuration(etsiCfg.FetchTimeout); err == nil {

@@ -69,6 +69,11 @@ type X5CEnrichmentResult struct {
 	// `act` intermediary binding).
 	WRPRCEntitlements *rpcert.RPEntitlements
 
+	// WRPRCStatusWarning is set when a WRPRC referencing a status list was
+	// accepted although its status could not be determined (the
+	// wrprc_status_undetermined: warn configuration).
+	WRPRCStatusWarning string
+
 	// VerifierIDs are the verifier identifiers derived from the verified leaf
 	// certificate, for the types the policy enabled (return_verifier_ids). It is
 	// empty unless Decision is true and ProfileValidationError is empty: nothing
@@ -106,6 +111,12 @@ func EnrichX5CResponse(req *authzen.EvaluationRequest, leaf *x509.Certificate) *
 // registration certificate must not wave it through. See WRPRCVerifier and
 // NewAnchoredWRPRCVerifier.
 func EnrichX5CResponseWithProfiles(req *authzen.EvaluationRequest, leaf *x509.Certificate, profiles *rpcert.ProfileRegistry, wrprcValidator WRPRCVerifier) *X5CEnrichmentResult {
+	return EnrichX5CResponseWithProfilesContext(context.Background(), req, leaf, profiles, wrprcValidator)
+}
+
+// EnrichX5CResponseWithProfilesContext is EnrichX5CResponseWithProfiles under
+// ctx, which bounds the WRPRC verification (its status list fetch).
+func EnrichX5CResponseWithProfilesContext(ctx context.Context, req *authzen.EvaluationRequest, leaf *x509.Certificate, profiles *rpcert.ProfileRegistry, wrprcValidator WRPRCVerifier) *X5CEnrichmentResult {
 	result := &X5CEnrichmentResult{Decision: true}
 
 	// Validate certificate policy OIDs if required
@@ -209,7 +220,7 @@ func EnrichX5CResponseWithProfiles(req *authzen.EvaluationRequest, leaf *x509.Ce
 			}
 			return result
 		}
-		ent, err := wrprcValidator.VerifyWRPRC(context.Background(), []byte(wrprcToken))
+		ent, err := wrprcValidator.VerifyWRPRC(ctx, []byte(wrprcToken))
 		if err != nil {
 			result.Decision = false
 			result.FailureReason = map[string]interface{}{
@@ -219,6 +230,10 @@ func EnrichX5CResponseWithProfiles(req *authzen.EvaluationRequest, leaf *x509.Ce
 			return result
 		}
 		result.WRPRCEntitlements = ent
+		if ent.StatusListURI != "" && ent.RegistrationStatus != rpcert.StatusRegistered {
+			result.WRPRCStatusWarning = "the WRPRC's revocation status could not be determined; " +
+				"this is not evidence that it is valid"
+		}
 
 		if ent.ActingIntermediary != "" {
 			// An intermediated presentation (Table 10 `act`, GEN-5.2.4-09):
@@ -458,6 +473,7 @@ func ApplyEnrichmentToResponse(resp *authzen.EvaluationResponse, enrichment *X5C
 			"allowed_attributes":  ent.AllowedAttributes,
 			"allowed_claim_paths": claimPathGrantsMetadata(ent.AllowedClaimPaths),
 			"privacy_policy_uri":  ent.PrivacyPolicyURI,
+			"registration_status": string(ent.RegistrationStatus),
 		}
 	}
 
@@ -476,6 +492,10 @@ func ApplyEnrichmentToResponse(resp *authzen.EvaluationResponse, enrichment *X5C
 	// validation failed, never from a failed enrichment.
 	if resp.Decision && enrichment.Decision && enrichment.ProfileValidationError == "" {
 		resp.Context.VerifierIDs = append(resp.Context.VerifierIDs, enrichment.VerifierIDs...)
+	}
+
+	if enrichment.WRPRCStatusWarning != "" {
+		resp.Context.Reason["wrprc_status_warning"] = enrichment.WRPRCStatusWarning
 	}
 
 	// Add profile validation warnings if any
