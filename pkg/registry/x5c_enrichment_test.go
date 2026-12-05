@@ -1593,7 +1593,8 @@ func TestApplyEnrichmentToResponse_IncludesExactClaimPathGrants(t *testing.T) {
 func TestEnrichX5CResponse_WRPRCLargeRequestedSetStaysLinear(t *testing.T) {
 	// A hostile request listing 20,000 distinct claims must cost linear
 	// work, not the ~200 million comparisons a quadratic deduplication
-	// scan would force — and the over-request still denies in strict mode.
+	// scan would force. It is over the claim bound, so it is denied with
+	// the limit named before any grant check runs.
 	token, validator := mintWRPRC(t, wrprcClaims(""))
 	leaf := wrpacLeaf(t, "LEIXG-FRONTED")
 	claims := make([]string, 0, 20_000)
@@ -1610,8 +1611,8 @@ func TestEnrichX5CResponse_WRPRCLargeRequestedSetStaysLinear(t *testing.T) {
 	result := EnrichX5CResponseWithProfiles(req, leaf, rpcert.DefaultProfileRegistry(), validator)
 	elapsed := time.Since(started)
 	assert.False(t, result.Decision)
-	require.NotNil(t, result.OverRequest)
-	assert.True(t, result.OverRequest.IsOverRequest)
+	require.NotNil(t, result.FailureReason)
+	assert.Contains(t, result.FailureReason["limit"], "claims")
 	// Linear work: the 20,000-claim request completes in well under a
 	// second (a quadratic scan would take orders of magnitude longer).
 	assert.Less(t, elapsed, 5*time.Second, "the requested-set handling must stay linear")
@@ -1781,4 +1782,38 @@ func TestClaimPathGrantsMetadata_SharedTypesAreNotReprocessedPerClaim(t *testing
 	}
 	small, large := allocated(grantsWith(1)), allocated(grantsWith(500))
 	assert.Less(t, large, small+(1<<20), "allocation grew with claims x types: %d vs %d bytes", large, small)
+}
+
+// A request over the claim-grant bounds is denied in every mode, with the
+// limit named, before any grant check runs.
+func TestEnrichX5CResponse_WRPRCRequestOverBoundsDenies(t *testing.T) {
+	token, validator := mintWRPRC(t, wrprcClaims(""))
+	leaf := wrpacLeaf(t, "LEIXG-FRONTED")
+
+	creds := make([]interface{}, rpcert.MaxCredentials+1)
+	for i := range creds {
+		creds[i] = map[string]interface{}{"id": fmt.Sprintf("c%d", i), "format": "dc+sd-jwt",
+			"claims": []interface{}{map[string]interface{}{"path": []interface{}{"given_name"}}}}
+	}
+	req := &authzen.EvaluationRequest{Context: map[string]interface{}{
+		"wrprc": token,
+		"query": map[string]interface{}{"credentials": creds},
+	}}
+	result := EnrichX5CResponseWithProfiles(req, leaf, rpcert.DefaultProfileRegistry(), validator)
+	assert.False(t, result.Decision, "over the DCQL bounds, non-strict")
+	require.NotNil(t, result.FailureReason)
+	assert.Contains(t, result.FailureReason["limit"], "credential queries")
+
+	attrs := make([]interface{}, rpcert.MaxClaims+1)
+	for i := range attrs {
+		attrs[i] = fmt.Sprintf("a%d", i)
+	}
+	req = &authzen.EvaluationRequest{Context: map[string]interface{}{
+		"wrprc":                token,
+		"requested_attributes": attrs,
+	}}
+	result = EnrichX5CResponseWithProfiles(req, leaf, rpcert.DefaultProfileRegistry(), validator)
+	assert.False(t, result.Decision, "over the claim bound via requested_attributes, non-strict")
+	require.NotNil(t, result.FailureReason)
+	assert.Contains(t, result.FailureReason["limit"], "claims")
 }

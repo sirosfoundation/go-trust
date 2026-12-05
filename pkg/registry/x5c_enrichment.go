@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"crypto/x509"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -301,6 +302,18 @@ func EnrichX5CResponseWithProfilesContext(ctx context.Context, req *authzen.Eval
 				}
 				return result
 			}
+		}
+
+		// Requests over the input bounds are refused in every mode: their
+		// claims are never evaluated, so no grant check can be driven into
+		// unbounded work.
+		if err := requestWithinBounds(req); err != nil {
+			result.Decision = false
+			result.FailureReason = map[string]interface{}{
+				"error": "the request exceeds the limits for claim-grant checking",
+				"limit": err.Error(),
+			}
+			return result
 		}
 
 		// A whole-credential request — a DCQL credential query without
@@ -640,6 +653,30 @@ func extractRequestedAttributes(req *authzen.EvaluationRequest) []string {
 		}
 	}
 
+	return nil
+}
+
+// requestWithinBounds checks every DCQL query and the flat
+// requested_attributes list the request carries against the rpcert bounds.
+func requestWithinBounds(req *authzen.EvaluationRequest) error {
+	claims := 0
+	if req.Context != nil {
+		claims = len(extractStringSliceFromContext(req.Context, "requested_attributes"))
+	}
+	for _, raw := range dcqlQueries(req) {
+		q := rpcert.ParseDCQLQuery(raw)
+		if err := rpcert.CheckDCQLBounds(q); err != nil {
+			return err
+		}
+		if q != nil {
+			for _, c := range q.Credentials {
+				claims += len(c.Claims)
+			}
+		}
+	}
+	if claims > rpcert.MaxClaims {
+		return fmt.Errorf("the request names %d claims, over the limit of %d", claims, rpcert.MaxClaims)
+	}
 	return nil
 }
 

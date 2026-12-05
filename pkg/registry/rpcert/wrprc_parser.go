@@ -121,6 +121,9 @@ func ParseWRPRCClaims(payload []byte) (*RPEntitlements, error) {
 	}
 	ent.StatusListURI, ent.StatusListIndex = uri, idx
 
+	if err := checkWRPRCBounds(p.Credentials); err != nil {
+		return nil, err
+	}
 	if err := validateGrantTypes(p.Credentials); err != nil {
 		return nil, err
 	}
