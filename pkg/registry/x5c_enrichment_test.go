@@ -1644,3 +1644,48 @@ func TestEnrichX5CResponse_WRPRCSamePathInAnotherTypeIsNotDeduplicated(t *testin
 	require.NotNil(t, result.OverRequest)
 	assert.Equal(t, []string{"given_name"}, result.OverRequest.OverRequested)
 }
+
+func TestEnrichX5CResponse_WRPRCTypeScopingCannotBeSidestepped(t *testing.T) {
+	claims := wrprcClaims("")
+	claims["credentials"] = []map[string]interface{}{{
+		"format": "dc+sd-jwt",
+		"meta":   map[string]interface{}{"vct_values": []string{"urn:eudi:pid:1"}},
+		"claim":  []map[string]interface{}{{"path": []string{"given_name"}}},
+	}}
+	token, validator := mintWRPRC(t, claims)
+	leaf := wrpacLeaf(t, "LEIXG-FRONTED")
+	cred := func(meta map[string]interface{}, format interface{}) map[string]interface{} {
+		c := map[string]interface{}{
+			"id": "q", "meta": meta,
+			"claims": []interface{}{map[string]interface{}{"path": []interface{}{"given_name"}}},
+		}
+		if format != nil {
+			c["format"] = format
+		}
+		return c
+	}
+	pid := map[string]interface{}{"vct_values": []interface{}{"urn:eudi:pid:1"}}
+	other := map[string]interface{}{"vct_values": []interface{}{"urn:example:other:1"}}
+	for name, c := range map[string]struct {
+		cred  map[string]interface{}
+		attrs []string
+	}{
+		"an SD-JWT query borrowing an mdoc doctype":              {cred: cred(map[string]interface{}{"doctype_value": "urn:eudi:pid:1"}, "dc+sd-jwt")},
+		"a query without a format":                               {cred: cred(pid, nil)},
+		"a query with a non-string format":                       {cred: cred(pid, 7)},
+		"a flat attribute beside an ungranted type":              {cred: cred(other, "dc+sd-jwt"), attrs: []string{"given_name"}},
+		"a flat attribute beside a query without format or type": {cred: cred(nil, nil), attrs: []string{"given_name"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := map[string]interface{}{
+				"wrprc": token, "strict_entitlement_check": true,
+				"query": map[string]interface{}{"credentials": []interface{}{c.cred}},
+			}
+			if c.attrs != nil {
+				ctx["requested_attributes"] = c.attrs
+			}
+			result := EnrichX5CResponseWithProfiles(&authzen.EvaluationRequest{Context: ctx}, leaf, rpcert.DefaultProfileRegistry(), validator)
+			assert.False(t, result.Decision)
+		})
+	}
+}

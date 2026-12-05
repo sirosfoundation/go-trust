@@ -13,13 +13,20 @@ const (
 )
 
 func TestCredentialTypes(t *testing.T) {
+	const doctype = "eu.europa.ec.eudi.pid.1"
 	assert.Equal(t, []string{pidVCT, otherVCT},
-		CredentialTypes(map[string]interface{}{"vct_values": []interface{}{pidVCT, 7, otherVCT}}))
-	assert.Equal(t, []string{pidVCT}, CredentialTypes(map[string]interface{}{"vct_values": []string{pidVCT, ""}}))
-	assert.Equal(t, []string{"eu.europa.ec.eudi.pid.1"},
-		CredentialTypes(map[string]interface{}{"doctype_value": "eu.europa.ec.eudi.pid.1"}))
-	assert.Empty(t, CredentialTypes(nil))
-	assert.Empty(t, CredentialTypes(map[string]interface{}{"type_values": []interface{}{"x"}}))
+		CredentialTypes("dc+sd-jwt", map[string]interface{}{"vct_values": []interface{}{pidVCT, 7, otherVCT}}))
+	assert.Equal(t, []string{pidVCT}, CredentialTypes("vc+sd-jwt", map[string]interface{}{"vct_values": []string{pidVCT, ""}}))
+	assert.Equal(t, []string{doctype}, CredentialTypes("mso_mdoc", map[string]interface{}{"doctype_value": doctype}))
+	assert.Empty(t, CredentialTypes("dc+sd-jwt", nil))
+	assert.Empty(t, CredentialTypes("dc+sd-jwt", map[string]interface{}{"type_values": []interface{}{"x"}}))
+
+	// A member of another format names no type.
+	assert.Empty(t, CredentialTypes("dc+sd-jwt", map[string]interface{}{"doctype_value": pidVCT}))
+	assert.Empty(t, CredentialTypes("mso_mdoc", map[string]interface{}{"vct_values": []interface{}{doctype}}))
+	// An unknown format reads both.
+	assert.Equal(t, []string{pidVCT, doctype},
+		CredentialTypes("", map[string]interface{}{"vct_values": []interface{}{pidVCT}, "doctype_value": doctype}))
 }
 
 func TestDetectOverRequestPaths_ScopedByCredentialType(t *testing.T) {
@@ -35,7 +42,9 @@ func TestDetectOverRequestPaths_ScopedByCredentialType(t *testing.T) {
 		{"another type", []ClaimPathGrant{grantPID}, ClaimPathGrant{Format: "dc+sd-jwt", Path: path, Types: []string{otherVCT}}, false},
 		{"the granted type and another", []ClaimPathGrant{grantPID}, ClaimPathGrant{Format: "dc+sd-jwt", Path: path, Types: []string{pidVCT, otherVCT}}, false},
 		{"a DCQL query naming no type", []ClaimPathGrant{grantPID}, ClaimPathGrant{Format: "dc+sd-jwt", Path: path}, false},
-		{"a flat requested attribute", []ClaimPathGrant{grantPID}, ClaimPathGrant{Path: path}, true},
+		{"a flat requested attribute", []ClaimPathGrant{grantPID}, ClaimPathGrant{Path: path, Flat: true}, true},
+		{"a DCQL query without a format", []ClaimPathGrant{grantPID}, ClaimPathGrant{Path: path, Types: []string{pidVCT}}, false},
+		{"a DCQL query without a format, untyped grant", []ClaimPathGrant{{Path: path}}, ClaimPathGrant{Path: path}, false},
 		{"an untyped grant covers any type", []ClaimPathGrant{{Format: "dc+sd-jwt", Path: path}}, ClaimPathGrant{Format: "dc+sd-jwt", Path: path, Types: []string{otherVCT}}, true},
 		{
 			"types covered by two grants together",

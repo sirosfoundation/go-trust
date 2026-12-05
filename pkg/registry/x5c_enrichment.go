@@ -695,7 +695,22 @@ func extractWRPRC(req *authzen.EvaluationRequest) (token string, valid bool, pre
 func requestedClaimGrants(req *authzen.EvaluationRequest) []rpcert.ClaimPathGrant {
 	var requested []rpcert.ClaimPathGrant
 	seen := map[string]bool{}
-	add := func(format string, types, path []string) {
+	// Each distinct (format, types) scope is interned once and the claim
+	// keys carry its number, so key memory is linear in the request size
+	// rather than claims × scope size. Flat entries have a scope of their
+	// own that no DCQL format can collide with.
+	const flatScope = -1
+	scopes := map[string]int{}
+	scopeID := func(format string, types []string) int {
+		k := claimPathKey(format, types, nil)
+		id, ok := scopes[k]
+		if !ok {
+			id = len(scopes)
+			scopes[k] = id
+		}
+		return id
+	}
+	add := func(scope int, format string, types, path []string, flat bool) {
 		if len(path) == 0 {
 			return
 		}
@@ -705,17 +720,17 @@ func requestedClaimGrants(req *authzen.EvaluationRequest) []rpcert.ClaimPathGran
 		// requested-claim count: a quadratic scan would let a hostile
 		// 20,000-claim request force ~200 million comparisons before the
 		// request can be denied.
-		key := claimPathKey(format, types, path)
+		key := claimPathKey(strconv.Itoa(scope), nil, path)
 		if seen[key] {
 			return
 		}
 		seen[key] = true
-		requested = append(requested, rpcert.ClaimPathGrant{Format: format, Path: path, Types: types})
+		requested = append(requested, rpcert.ClaimPathGrant{Format: format, Path: path, Types: types, Flat: flat})
 	}
 	if req.Context != nil {
 		for _, name := range extractStringSliceFromContext(req.Context, "requested_attributes") {
 			if name != "" {
-				add("", nil, []string{name})
+				add(flatScope, "", nil, []string{name}, true)
 			}
 		}
 	}
@@ -724,9 +739,10 @@ func requestedClaimGrants(req *authzen.EvaluationRequest) []rpcert.ClaimPathGran
 			for _, cred := range dcql.Credentials {
 				// The claims are scoped by the credential types the query
 				// names: a grant for one vct does not cover another.
-				types := rpcert.CredentialTypes(cred.Meta)
+				types := rpcert.CredentialTypes(cred.Format, cred.Meta)
+				scope := scopeID(cred.Format, types)
 				for _, claim := range cred.Claims {
-					add(cred.Format, types, claim.Path)
+					add(scope, cred.Format, types, claim.Path, false)
 				}
 			}
 		}

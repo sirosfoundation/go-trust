@@ -348,6 +348,11 @@ type ClaimPathGrant struct {
 	// query (see CredentialTypes). Empty when the query names none, and
 	// for a flat requested_attributes entry.
 	Types []string `json:"types,omitempty"`
+
+	// Flat marks a requested claim from a flat requested_attributes entry,
+	// which names no credential and matches by path alone. A requested claim
+	// from a DCQL query is never flat, even when its format is missing.
+	Flat bool `json:"-"`
 }
 
 // claimPathGrants extracts the grant paths from the WRPRC's credential
@@ -357,7 +362,7 @@ func claimPathGrants(creds []wrprcCredential) []ClaimPathGrant {
 	for _, cred := range creds {
 		for _, claim := range cred.entries() {
 			if len(claim.Path) > 0 {
-				grants = append(grants, ClaimPathGrant{Format: cred.Format, Path: claim.Path, Types: CredentialTypes(cred.Meta)})
+				grants = append(grants, ClaimPathGrant{Format: cred.Format, Path: claim.Path, Types: CredentialTypes(cred.Format, cred.Meta)})
 			}
 		}
 	}
@@ -389,8 +394,10 @@ func EqualClaimPath(a, b []string) bool {
 //     meta) covers any type. A DCQL entry naming no type matches only an
 //     untyped grant, so a query that leaves its type open cannot use a grant
 //     scoped to one type.
-//   - A flat requested_attributes entry (no Format) names no credential and
+//   - A flat requested_attributes entry (Flat) names no credential and
 //     matches by path alone.
+//   - A DCQL entry without a format is malformed (format is required) and
+//     matches nothing.
 //
 // Every unmatched requested claim is an over-request. An empty grant set is
 // an authoritative empty grant: every requested claim is an over-request.
@@ -417,15 +424,21 @@ func DetectOverRequestPaths(entitlements *RPEntitlements, requested []ClaimPathG
 // claimGranted reports whether the grants allow one requested claim — see
 // DetectOverRequestPaths for the type rules.
 func claimGranted(grants []ClaimPathGrant, req ClaimPathGrant) bool {
-	covered := make(map[string]bool, len(req.Types))
+	if !req.Flat && req.Format == "" {
+		return false
+	}
+	var covered map[string]bool
 	for _, grant := range grants {
 		if (grant.Format != "" && req.Format != "" && grant.Format != req.Format) ||
 			!EqualClaimPath(grant.Path, req.Path) {
 			continue
 		}
 		// A flat entry names no credential; an untyped grant covers any type.
-		if req.Format == "" || len(grant.Types) == 0 {
+		if req.Flat || len(grant.Types) == 0 {
 			return true
+		}
+		if covered == nil {
+			covered = make(map[string]bool)
 		}
 		for _, t := range grant.Types {
 			covered[t] = true
