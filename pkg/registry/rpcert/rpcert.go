@@ -360,9 +360,11 @@ type ClaimPathGrant struct {
 func claimPathGrants(creds []wrprcCredential) []ClaimPathGrant {
 	var grants []ClaimPathGrant
 	for _, cred := range creds {
+		// One type list per credential, shared by its claims' grants.
+		types := CredentialTypes(cred.Format, cred.Meta)
 		for _, claim := range cred.entries() {
 			if len(claim.Path) > 0 {
-				grants = append(grants, ClaimPathGrant{Format: cred.Format, Path: claim.Path, Types: CredentialTypes(cred.Format, cred.Meta)})
+				grants = append(grants, ClaimPathGrant{Format: cred.Format, Path: claim.Path, Types: types})
 			}
 		}
 	}
