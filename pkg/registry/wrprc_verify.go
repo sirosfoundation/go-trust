@@ -180,6 +180,10 @@ func (v *anchoredWRPRCVerifier) VerifyWRPRC(ctx context.Context, token []byte) (
 		if err := v.checkStatus(ctx, ent, ref); err != nil {
 			return nil, err
 		}
+		// The lookup can take a while: the WRPRC must still be current.
+		if time.Now().After(*ent.ValidUntil) {
+			return nil, fmt.Errorf("wrprc: expired during the status check (exp %s)", ent.ValidUntil.Format(time.RFC3339))
+		}
 	}
 	ent.Raw = trimmed
 	return ent, nil

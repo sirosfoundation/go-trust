@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sirosfoundation/go-trust/pkg/registry/rpcert"
+	"golang.org/x/sync/singleflight"
 )
 
 // StatusListTyp is the media type of an IETF Token Status List token in JWT
@@ -64,6 +65,10 @@ type HTTPStatusListFetcher struct {
 
 	mu    sync.Mutex
 	cache map[string]cachedStatusList
+	// inflight coalesces concurrent misses for one URI into one fetch, so a
+	// slow response carrying an older list cannot overwrite a newer one
+	// another evaluation cached meanwhile.
+	inflight singleflight.Group
 }
 
 type cachedStatusList struct {
@@ -91,6 +96,24 @@ func (f *HTTPStatusListFetcher) FetchStatusList(ctx context.Context, uri string)
 	}
 	f.mu.Unlock()
 
+	// The shared fetch is not cancelled with any one caller (the client's
+	// timeout bounds it); each caller stops waiting when its own ctx ends.
+	ch := f.inflight.DoChan(uri, func() (interface{}, error) {
+		return f.fetch(context.WithoutCancel(ctx), uri)
+	})
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.([]byte), nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("status list: fetching %s: %w", uri, ctx.Err())
+	}
+}
+
+// fetch performs one GET of the status list token and caches it.
+func (f *HTTPStatusListFetcher) fetch(ctx context.Context, uri string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
 	if err != nil {
 		return nil, fmt.Errorf("status list: %w", err)
@@ -113,6 +136,7 @@ func (f *HTTPStatusListFetcher) FetchStatusList(ctx context.Context, uri string)
 	}
 	token = bytes.TrimSpace(token)
 
+	now := f.now()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.cache) >= maxStatusListCacheEntries {
@@ -164,6 +188,16 @@ func statusListCacheExpiry(token []byte, now time.Time) time.Time {
 		}
 	}
 	return expires
+}
+
+// parseNumericDate parses a supplied JWT NumericDate claim; null or a
+// non-number is refused.
+func parseNumericDate(name string, raw json.RawMessage) (time.Time, error) {
+	var v *float64
+	if err := json.Unmarshal(raw, &v); err != nil || v == nil {
+		return time.Time{}, fmt.Errorf("status list: %s must be a NumericDate, got %s", name, raw)
+	}
+	return numericDate(*v), nil
 }
 
 // numericDate converts a JWT NumericDate (seconds since the epoch, possibly
@@ -281,6 +315,7 @@ func verifyStatusListToken(token []byte, roots *x509.CertPool, uri string, now t
 	var payload struct {
 		Sub        string          `json:"sub"`
 		Exp        json.RawMessage `json:"exp"`
+		Nbf        json.RawMessage `json:"nbf"`
 		StatusList struct {
 			Bits int    `json:"bits"`
 			Lst  string `json:"lst"`
@@ -297,12 +332,22 @@ func verifyStatusListToken(token []byte, roots *x509.CertPool, uri string, now t
 	// Every supplied exp is checked, zero and negative included: they are
 	// in the past, not absent.
 	if len(payload.Exp) > 0 {
-		var e *float64
-		if err := json.Unmarshal(payload.Exp, &e); err != nil || e == nil {
-			return 0, nil, fmt.Errorf("status list: exp must be a NumericDate, got %s", payload.Exp)
+		exp, err := parseNumericDate("exp", payload.Exp)
+		if err != nil {
+			return 0, nil, err
 		}
-		if exp := numericDate(*e); !now.Before(exp) {
+		if !now.Before(exp) {
 			return 0, nil, fmt.Errorf("status list: expired (exp %s)", exp.UTC().Format(time.RFC3339))
+		}
+	}
+	// A list is not used before its nbf (RFC 7519 section 4.1.5).
+	if len(payload.Nbf) > 0 {
+		nbf, err := parseNumericDate("nbf", payload.Nbf)
+		if err != nil {
+			return 0, nil, err
+		}
+		if now.Before(nbf) {
+			return 0, nil, fmt.Errorf("status list: not yet valid (nbf %s)", nbf.UTC().Format(time.RFC3339))
 		}
 	}
 	switch payload.StatusList.Bits {

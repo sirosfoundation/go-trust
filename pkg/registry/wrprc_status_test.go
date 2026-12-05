@@ -17,11 +17,13 @@ import (
 	"math/big"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sirosfoundation/go-trust/pkg/authzen"
 	"github.com/sirosfoundation/go-trust/pkg/registry/rpcert"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -177,6 +179,9 @@ func TestVerifyStatusListToken(t *testing.T) {
 	require.Equal(t, 1, bits)
 	require.Equal(t, []byte{0x02}, list)
 
+	_, _, err = verifyStatusListToken(reg.statusList(t, 1, []byte{0}, map[string]interface{}{"nbf": now.Add(-time.Minute).Unix()}), reg.pool, testStatusURI, now)
+	require.NoError(t, err, "a past nbf is accepted")
+
 	// A fractional NumericDate in the future is accepted.
 	_, _, err = verifyStatusListToken(reg.statusList(t, 1, []byte{0}, map[string]interface{}{"exp": float64(now.Unix()) + 60.5}), reg.pool, testStatusURI, now)
 	require.NoError(t, err)
@@ -200,6 +205,8 @@ func TestVerifyStatusListToken(t *testing.T) {
 		"exp negative":    {reg.statusList(t, 1, []byte{0}, map[string]interface{}{"exp": -5}), reg.pool, "expired"},
 		"exp null":        {reg.statusList(t, 1, []byte{0}, map[string]interface{}{"exp": nil}), reg.pool, "NumericDate"},
 		"exp a string":    {reg.statusList(t, 1, []byte{0}, map[string]interface{}{"exp": "tomorrow"}), reg.pool, "NumericDate"},
+		"nbf in future":   {reg.statusList(t, 1, []byte{0}, map[string]interface{}{"nbf": now.Add(time.Minute).Unix()}), reg.pool, "not yet valid"},
+		"nbf null":        {reg.statusList(t, 1, []byte{0}, map[string]interface{}{"nbf": nil}), reg.pool, "NumericDate"},
 		"bad bits":        {reg.statusList(t, 3, []byte{0}, nil), reg.pool, "bits must be"},
 		"critical header": {[]byte(signWithHeader(t, reg, map[string]interface{}{"crit": []string{"x"}})), reg.pool, "critical"},
 	}
@@ -391,4 +398,75 @@ func TestEnrichX5CResponse_WRPRCStatusWarning(t *testing.T) {
 
 	result, _ = enrich(WRPRCStatusConfig{Fetcher: &fakeStatusFetcher{token: reg.statusList(t, 1, []byte{1}, nil)}, UndeterminedWarn: true})
 	require.False(t, result.Decision, "a revoked WRPRC denies even in warn mode")
+}
+
+// gatedClient blocks every request until released or until a second request
+// arrives, and counts requests.
+type gatedClient struct {
+	mu    sync.Mutex
+	calls int
+	body  []byte
+	gate  chan struct{}
+}
+
+func (c *gatedClient) Do(req *http.Request) (*http.Response, error) {
+	c.mu.Lock()
+	c.calls++
+	c.mu.Unlock()
+	select {
+	case <-c.gate:
+	case <-time.After(300 * time.Millisecond):
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(c.body)), Request: req}, nil
+}
+
+func TestHTTPStatusListFetcher_CoalescesConcurrentMisses(t *testing.T) {
+	reg := newTestRegistrar(t)
+	client := &gatedClient{body: reg.statusList(t, 1, []byte{0}, nil), gate: make(chan struct{})}
+	f := &HTTPStatusListFetcher{client: client, now: time.Now, cache: map[string]cachedStatusList{}}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := f.FetchStatusList(context.Background(), testStatusURI)
+			assert.NoError(t, err)
+		}()
+	}
+	wg.Wait()
+	require.Equal(t, 1, client.calls, "concurrent misses for one URI must share one fetch")
+
+	// A caller whose context ends stops waiting, with its context's error.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := f.FetchStatusList(ctx, "https://registrar.example.org/other.jwt")
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+// A WRPRC that expires while its status is being looked up is refused.
+func TestVerifyWRPRC_ExpiresDuringTheStatusCheck(t *testing.T) {
+	reg := newTestRegistrar(t)
+	exp := time.Now().Add(time.Second).Truncate(time.Second).Add(time.Second)
+	token := reg.sign(t, "rc-wrp+jwt", map[string]interface{}{
+		"name": "Corner Shop", "sub": "LEISE-CORNER",
+		"entitlements": []string{"https://uri.etsi.org/19475/Entitlement/Service_Provider"},
+		"iat":          time.Now().Add(-time.Hour).Unix(),
+		"exp":          exp.Unix(),
+		"status":       map[string]interface{}{"status_list": map[string]interface{}{"idx": 0, "uri": testStatusURI}},
+	})
+	list := reg.statusList(t, 1, []byte{0}, nil)
+	f := &sleepingFetcher{until: exp.Add(50 * time.Millisecond), token: list}
+	_, err := NewAnchoredWRPRCVerifierWithStatus(reg.pool, WRPRCStatusConfig{Fetcher: f}).VerifyWRPRC(context.Background(), []byte(token))
+	require.ErrorContains(t, err, "expired during the status check")
+}
+
+type sleepingFetcher struct {
+	until time.Time
+	token []byte
+}
+
+func (f *sleepingFetcher) FetchStatusList(context.Context, string) ([]byte, error) {
+	time.Sleep(time.Until(f.until))
+	return f.token, nil
 }
