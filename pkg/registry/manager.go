@@ -515,8 +515,9 @@ var clientSuppliableContextKeys = map[string]bool{
 	// needs denies; a client cannot loosen anything by supplying one.
 	"wrprc": true,
 	// The registrar dataset's intendedUseIdentifier (TS 119 472-2
-	// verifier_info). Data, and it only narrows: when present it must match
-	// the WRPRC's intended_use_id, or the request is denied.
+	// verifier_info). Data, and it only narrows: a mismatch with the WRPRC's
+	// intended_use_id is denied under strict_entitlement_check and reported
+	// in reason.intended_use_warnings otherwise; a malformed value is denied.
 	"intended_use_id": true,
 
 	// OpenID Federation request data, consumed by OIDFedRegistry. All four
