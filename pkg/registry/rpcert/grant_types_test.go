@@ -173,3 +173,28 @@ func TestDetectOverRequestPaths_TypesFromSeveralCredentialsCombine(t *testing.T)
 	over := DetectOverRequestPaths(ent, []ClaimPathGrant{{Format: "dc+sd-jwt", Path: []string{"given_name"}, Types: []string{"urn:a", "urn:c"}}})
 	assert.True(t, over.IsOverRequest)
 }
+
+// Many single-type grants for one path: the requested types are checked
+// against one union set, built once and shared by every path with the same
+// grants, not by scanning every grant list per type.
+func TestGrantCoverage_UnionIsBuiltOnceAndShared(t *testing.T) {
+	const n = 500
+	var grants []ClaimPathGrant
+	types := make([]string, n)
+	for i := range types {
+		types[i] = fmt.Sprintf("urn:example:type:%04d", i)
+		one := []string{types[i]}
+		grants = append(grants,
+			ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{"a"}, Types: one},
+			ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{"b"}, Types: one})
+	}
+	c := grantCoverage{grants: grants}
+	for _, path := range []string{"a", "b"} {
+		require.True(t, c.granted(ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{path}, Types: types}))
+	}
+	require.Len(t, c.combined, 1, "paths with the same grants share one union")
+	for _, u := range c.combined {
+		assert.Len(t, u, n)
+	}
+	assert.False(t, c.granted(ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{"a"}, Types: []string{"urn:other"}}))
+}

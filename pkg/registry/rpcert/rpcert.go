@@ -431,9 +431,10 @@ func DetectOverRequestPaths(entitlements *RPEntitlements, requested []ClaimPathG
 // of its paths, so neither many types per request nor many paths per
 // credential multiply the work or the memory.
 type grantCoverage struct {
-	grants []ClaimPathGrant
-	memo   map[string]*pathCoverage
-	sets   map[typeListID]map[string]bool
+	grants   []ClaimPathGrant
+	memo     map[string]*pathCoverage
+	sets     map[typeListID]map[string]bool
+	combined map[string]map[string]bool // union sets, by the lists they join
 }
 
 // typeListID identifies a Types slice: the grants of one credential share it.
@@ -445,9 +446,10 @@ type typeListID struct {
 // pathCoverage is what the grants for one (format, path) allow. It keeps
 // the type lists by reference; their sets are built on first typed use.
 type pathCoverage struct {
-	matched bool       // some grant has this path (and a compatible format)
-	anyType bool       // one of them is untyped and so covers any type
-	lists   [][]string // the type lists of the typed ones
+	matched bool            // some grant has this path (and a compatible format)
+	anyType bool            // one of them is untyped and so covers any type
+	lists   [][]string      // the type lists of the typed ones
+	cover   map[string]bool // their union, built on first typed use
 }
 
 // granted reports whether the grants allow one requested claim - see
@@ -467,21 +469,48 @@ func (c *grantCoverage) granted(req ClaimPathGrant) bool {
 	if len(req.Types) == 0 {
 		return false
 	}
+	cover := c.union(pc)
 	for _, t := range req.Types {
-		if !c.listsCover(pc.lists, t) {
+		if !cover[t] {
 			return false
 		}
 	}
 	return true
 }
 
-func (c *grantCoverage) listsCover(lists [][]string, t string) bool {
-	for _, l := range lists {
-		if c.set(l)[t] {
-			return true
+// union returns the types a path's grants cover. One list is its own set;
+// several are joined once per distinct collection of lists and shared by
+// every path with the same grants, so a type is one lookup however many
+// grants name the path.
+func (c *grantCoverage) union(pc *pathCoverage) map[string]bool {
+	if pc.cover != nil {
+		return pc.cover
+	}
+	if len(pc.lists) == 1 {
+		pc.cover = c.set(pc.lists[0])
+		return pc.cover
+	}
+	var key strings.Builder
+	for _, l := range pc.lists {
+		fmt.Fprintf(&key, "%p:%d;", &l[0], len(l))
+	}
+	k := key.String()
+	if u, ok := c.combined[k]; ok {
+		pc.cover = u
+		return u
+	}
+	u := make(map[string]bool)
+	for _, l := range pc.lists {
+		for _, t := range l {
+			u[t] = true
 		}
 	}
-	return false
+	if c.combined == nil {
+		c.combined = make(map[string]map[string]bool)
+	}
+	c.combined[k] = u
+	pc.cover = u
+	return u
 }
 
 // set returns the membership set of one type list, built once per list.
