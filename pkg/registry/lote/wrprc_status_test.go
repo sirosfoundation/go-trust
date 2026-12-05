@@ -29,11 +29,17 @@ type lockProbingFetcher struct {
 	token    []byte
 	lockFree bool
 	ctxSeen  bool
+	// whileUnlocked runs under the write lock during the fetch, as a
+	// refresh landing mid-evaluation would.
+	whileUnlocked func(*Registry)
 }
 
 func (f *lockProbingFetcher) FetchStatusList(ctx context.Context, _ string) ([]byte, error) {
 	if f.reg.mu.TryLock() {
 		f.lockFree = true
+		if f.whileUnlocked != nil {
+			f.whileUnlocked(f.reg)
+		}
 		f.reg.mu.Unlock()
 	}
 	f.ctxSeen = ctx.Value(ctxKey{}) != nil
@@ -126,4 +132,20 @@ func TestEvaluate_X5C_WRPRCStatusIsCheckedOutsideTheLock(t *testing.T) {
 	resp, err = reg.Evaluate(ctx, req)
 	require.NoError(t, err)
 	require.False(t, resp.Decision, "a revoked WRPRC must deny")
+
+	// One evaluation, two enrichments: the registrar configuration changes
+	// while the first is unlocked, and the second still uses the
+	// evaluation's snapshot rather than the changed state.
+	fetcher.token = statusList(0)
+	fetcher.whileUnlocked = func(r *Registry) { r.config.WRPRCSchemeTypes = nil }
+	leaf, err := x509.ParseCertificate(leafCert.Raw)
+	require.NoError(t, err)
+	ev := &evaluation{ctx: ctx}
+	reg.mu.RLock()
+	first := reg.enrich(ev, req, leaf)
+	fetcher.whileUnlocked = nil
+	second := reg.enrich(ev, req, leaf)
+	reg.mu.RUnlock()
+	require.True(t, first.Decision, "%v", first.FailureReason)
+	require.True(t, second.Decision, "the second candidate mixed snapshots: %v", second.FailureReason)
 }
