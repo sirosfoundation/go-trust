@@ -444,7 +444,7 @@ func ApplyEnrichmentToResponse(resp *authzen.EvaluationResponse, enrichment *X5C
 			trustMetadata = make(map[string]interface{})
 		}
 		ent := enrichment.WRPRCEntitlements
-		trustMetadata["wrprc"] = map[string]interface{}{
+		wrprcMD := map[string]interface{}{
 			"fronted_rp_id":         ent.Subject.ID,
 			"fronted_rp_legal_name": ent.Subject.LegalName,
 			"acting_intermediary":   ent.ActingIntermediary,
@@ -455,10 +455,15 @@ func ApplyEnrichmentToResponse(resp *authzen.EvaluationResponse, enrichment *X5C
 			// mdoc grant for [namespace, age_over_18] flattens to the
 			// namespace alone, and a consumer cannot distinguish it from a
 			// grant for [namespace, portrait] without the full paths.
-			"allowed_attributes":  ent.AllowedAttributes,
-			"allowed_claim_paths": claimPathGrantsMetadata(ent.AllowedClaimPaths),
-			"privacy_policy_uri":  ent.PrivacyPolicyURI,
+			"allowed_attributes": ent.AllowedAttributes,
+			"privacy_policy_uri": ent.PrivacyPolicyURI,
 		}
+		grants, scopes := claimPathGrantsMetadata(ent.AllowedClaimPaths)
+		wrprcMD["allowed_claim_paths"] = grants
+		if len(scopes) > 0 {
+			wrprcMD["type_scopes"] = scopes
+		}
+		trustMetadata["wrprc"] = wrprcMD
 	}
 
 	if trustMetadata != nil {
@@ -636,20 +641,31 @@ func requestsWholeCredential(req *authzen.EvaluationRequest) bool {
 
 // claimPathGrantsMetadata renders the registrar's exact claim-path grants
 // for response consumers: each entry the credential format and the full
-// claim path at its native granularity.
-func claimPathGrantsMetadata(grants []rpcert.ClaimPathGrant) []map[string]interface{} {
+// claim path at its native granularity. A typed grant names its credential
+// types by "type_scope", an index into the returned scopes, so a type list
+// shared by many claims is rendered once rather than once per claim.
+func claimPathGrantsMetadata(grants []rpcert.ClaimPathGrant) ([]map[string]interface{}, [][]string) {
 	out := make([]map[string]interface{}, 0, len(grants))
+	var scopes [][]string
+	index := map[string]int{}
 	for _, grant := range grants {
 		entry := map[string]interface{}{
 			"format": grant.Format,
 			"path":   append([]string(nil), grant.Path...),
 		}
 		if len(grant.Types) > 0 {
-			entry["types"] = append([]string(nil), grant.Types...)
+			key := claimPathKey("", grant.Types, nil)
+			id, ok := index[key]
+			if !ok {
+				id = len(scopes)
+				index[key] = id
+				scopes = append(scopes, append([]string(nil), grant.Types...))
+			}
+			entry["type_scope"] = id
 		}
 		out = append(out, entry)
 	}
-	return out
+	return out, scopes
 }
 
 // denyOverRequest marks the enrichment result as a strict-mode over-request

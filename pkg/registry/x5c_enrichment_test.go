@@ -1613,7 +1613,8 @@ func TestEnrichX5CResponse_WRPRCGrantIsScopedByCredentialType(t *testing.T) {
 	md := resp.Context.TrustMetadata.(map[string]interface{})["wrprc"].(map[string]interface{})
 	grants := md["allowed_claim_paths"].([]map[string]interface{})
 	require.Len(t, grants, 1)
-	assert.Equal(t, []string{"urn:eudi:pid:1"}, grants[0]["types"])
+	assert.Equal(t, 0, grants[0]["type_scope"])
+	assert.Equal(t, [][]string{{"urn:eudi:pid:1"}}, md["type_scopes"])
 }
 
 func TestEnrichX5CResponse_WRPRCSamePathInAnotherTypeIsNotDeduplicated(t *testing.T) {
@@ -1688,4 +1689,19 @@ func TestEnrichX5CResponse_WRPRCTypeScopingCannotBeSidestepped(t *testing.T) {
 			assert.False(t, result.Decision)
 		})
 	}
+}
+
+func TestClaimPathGrantsMetadata_TypeScopesRenderedOnce(t *testing.T) {
+	pid := []string{"urn:eudi:pid:1"}
+	grants, scopes := claimPathGrantsMetadata([]rpcert.ClaimPathGrant{
+		{Format: "dc+sd-jwt", Path: []string{"given_name"}, Types: pid},
+		{Format: "dc+sd-jwt", Path: []string{"family_name"}, Types: pid},
+		{Format: "mso_mdoc", Path: []string{"ns", "age_over_18"}, Types: []string{"ns"}},
+		{Format: "dc+sd-jwt", Path: []string{"email"}},
+	})
+	assert.Equal(t, [][]string{pid, {"ns"}}, scopes)
+	assert.Equal(t, 0, grants[0]["type_scope"])
+	assert.Equal(t, 0, grants[1]["type_scope"])
+	assert.Equal(t, 1, grants[2]["type_scope"])
+	assert.NotContains(t, grants[3], "type_scope")
 }
