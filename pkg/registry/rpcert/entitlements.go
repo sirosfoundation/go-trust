@@ -341,6 +341,43 @@ func CheckWRPACWRPRCServiceBinding(wrpacServiceID string, wrprc *RPEntitlements)
 	return nil
 }
 
+// IntendedUseBindingError reports a registrar dataset whose intended use the
+// WRPRC does not describe.
+type IntendedUseBindingError struct {
+	Requested string
+	WRPRC     string
+}
+
+func (e *IntendedUseBindingError) Error() string {
+	if e.WRPRC == "" {
+		return fmt.Sprintf("the request names intended use %q but the WRPRC carries no intended_use_id", e.Requested)
+	}
+	return fmt.Sprintf("the request names intended use %q but the WRPRC describes intended use %q", e.Requested, e.WRPRC)
+}
+
+// CheckIntendedUseBinding verifies that the intended use the request names
+// (the TS 119 472-2 registrar dataset's intendedUseIdentifier) is the one the
+// WRPRC describes (TS 119 475 V1.2.1 Table 9 intended_use_id).
+//
+// An empty requested identifier means the request names no intended use, and
+// there is nothing to check. Otherwise the WRPRC must carry the same
+// identifier: a WRPRC with none cannot confirm the claim, and GEN-5.2.4-06
+// requires it to carry the identifier whenever the register provides one, so
+// the check fails closed.
+func CheckIntendedUseBinding(requested string, wrprc *RPEntitlements) error {
+	if requested == "" {
+		return nil
+	}
+	if wrprc == nil || wrprc.IntendedUseID != requested {
+		got := ""
+		if wrprc != nil {
+			got = wrprc.IntendedUseID
+		}
+		return &IntendedUseBindingError{Requested: requested, WRPRC: got}
+	}
+	return nil
+}
+
 // CheckWRPRCValidityPeriod enforces GEN-5.2.4-08: a WRPRC must not be valid
 // for more than 12 months from issuance.
 //

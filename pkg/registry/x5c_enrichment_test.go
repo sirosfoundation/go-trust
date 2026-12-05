@@ -1817,3 +1817,49 @@ func TestEnrichX5CResponse_WRPRCRequestOverBoundsDenies(t *testing.T) {
 	require.NotNil(t, result.FailureReason)
 	assert.Contains(t, result.FailureReason["limit"], "claims")
 }
+
+func TestEnrichX5CResponse_WRPRCIntendedUseBinds(t *testing.T) {
+	// The registrar dataset's intendedUseIdentifier must be the intended use
+	// the WRPRC describes (TS 119 475 V1.2.1 Table 9 intended_use_id).
+	claims := wrprcClaims("")
+	claims["intended_use_id"] = "age-check"
+	token, validator := mintWRPRC(t, claims)
+	leaf := wrpacLeaf(t, "LEIXG-FRONTED")
+	eval := func(ctx map[string]interface{}) *X5CEnrichmentResult {
+		ctx["wrprc"] = token
+		return EnrichX5CResponseWithProfiles(&authzen.EvaluationRequest{Context: ctx}, leaf, rpcert.DefaultProfileRegistry(), validator)
+	}
+
+	result := eval(map[string]interface{}{"intended_use_id": "age-check"})
+	assert.True(t, result.Decision, "%v", result.FailureReason)
+
+	result = eval(map[string]interface{}{"intended_use_id": "employment-verification"})
+	assert.False(t, result.Decision)
+	require.NotNil(t, result.FailureReason)
+	assert.Contains(t, result.FailureReason["error"], "intended use does not bind")
+
+	// A request that names no intended use has nothing to check.
+	result = eval(map[string]interface{}{})
+	assert.True(t, result.Decision, "%v", result.FailureReason)
+
+	// A present but malformed member is not an absence.
+	for _, bad := range []interface{}{"", 7, nil, []interface{}{"age-check"}} {
+		result = eval(map[string]interface{}{"intended_use_id": bad})
+		assert.False(t, result.Decision, "intended_use_id %#v", bad)
+	}
+}
+
+func TestEnrichX5CResponse_WRPRCWithoutIntendedUseCannotConfirmOne(t *testing.T) {
+	// A WRPRC without intended_use_id cannot confirm the intended use a
+	// request names, so the request is denied rather than waved through.
+	token, validator := mintWRPRC(t, wrprcClaims(""))
+	leaf := wrpacLeaf(t, "LEIXG-FRONTED")
+	req := &authzen.EvaluationRequest{Context: map[string]interface{}{
+		"wrprc":           token,
+		"intended_use_id": "age-check",
+	}}
+	result := EnrichX5CResponseWithProfiles(req, leaf, rpcert.DefaultProfileRegistry(), validator)
+	assert.False(t, result.Decision)
+	require.NotNil(t, result.FailureReason)
+	assert.Contains(t, result.FailureReason["wrprc"], "carries no intended_use_id")
+}

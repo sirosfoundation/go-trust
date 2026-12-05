@@ -304,6 +304,27 @@ func EnrichX5CResponseWithProfilesContext(ctx context.Context, req *authzen.Eval
 			}
 		}
 
+		// The intended use the request's registrar dataset names must be the
+		// one the WRPRC describes (TS 119 475 V1.2.1 Table 9). Both speak for
+		// the fronted relying party, so this holds for intermediated
+		// presentations too.
+		intendedUse, intendedUseValid := extractIntendedUseID(req)
+		if !intendedUseValid {
+			result.Decision = false
+			result.FailureReason = map[string]interface{}{
+				"error": "the intended_use_id member is malformed: expected a non-empty string",
+			}
+			return result
+		}
+		if err := rpcert.CheckIntendedUseBinding(intendedUse, ent); err != nil {
+			result.Decision = false
+			result.FailureReason = map[string]interface{}{
+				"error": "the request's intended use does not bind to the WRPRC",
+				"wrprc": err.Error(),
+			}
+			return result
+		}
+
 		// Requests over the input bounds are refused in every mode: their
 		// claims are never evaluated, so no grant check can be driven into
 		// unbounded work.
@@ -491,6 +512,9 @@ func ApplyEnrichmentToResponse(resp *authzen.EvaluationResponse, enrichment *X5C
 			"allowed_attributes":  ent.AllowedAttributes,
 			"privacy_policy_uri":  ent.PrivacyPolicyURI,
 			"registration_status": string(ent.RegistrationStatus),
+		}
+		if ent.IntendedUseID != "" {
+			wrprcMD["intended_use_id"] = ent.IntendedUseID
 		}
 		grants, scopes := claimPathGrantsMetadata(ent.AllowedClaimPaths)
 		wrprcMD["allowed_claim_paths"] = grants
@@ -773,6 +797,24 @@ func extractWRPRC(req *authzen.EvaluationRequest) (token string, valid bool, pre
 		return "", false, true
 	}
 	return s, true, true
+}
+
+// extractIntendedUseID returns request.Context["intended_use_id"]. Absent
+// is valid and yields ""; a present member that is not a non-empty string is
+// malformed and must not be read as an absence.
+func extractIntendedUseID(req *authzen.EvaluationRequest) (id string, valid bool) {
+	if req.Context == nil {
+		return "", true
+	}
+	v, ok := req.Context["intended_use_id"]
+	if !ok {
+		return "", true
+	}
+	s, ok := v.(string)
+	if !ok || s == "" {
+		return "", false
+	}
+	return s, true
 }
 
 // requestedClaimGrants builds the requested claim set from EVERY

@@ -117,6 +117,12 @@ type RPEntitlements struct {
 	// TODO(etsi): standardise the WRPRC claim name once ETSI TS 119 475 is updated.
 	ServiceIdentifier string `json:"service_identifier,omitempty"`
 
+	// IntendedUseID is the registrar's identifier of the registered intended
+	// use this WRPRC describes (`intended_use_id`, TS 119 475 V1.2.1 Table 9),
+	// present only when the register provides one. CheckIntendedUseBinding
+	// matches it against the registrar dataset the request carries.
+	IntendedUseID string `json:"intended_use_id,omitempty"`
+
 	// PolicyIDs contains the WRPRC certificate policy identifiers from the
 	// `policy_id` claim (OVR-6.1.3-01). The standard WRPRC OID is
 	// OIDWRPRCPolicy ("0.4.0.19475.3.1").
