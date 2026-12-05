@@ -31,6 +31,11 @@ type X5CEnrichmentResult struct {
 	// OverRequest contains the over-request detection result (nil if not checked).
 	OverRequest *rpcert.OverRequestResult
 
+	// IntendedUseMismatch is set when the request names an intended use the
+	// WRPRC does not describe (nil otherwise). Strict mode denies it; in
+	// warn-only mode it is reported in reason.intended_use_warnings.
+	IntendedUseMismatch *IntendedUseMismatch
+
 	// IntermediaryIdentity is the extracted intermediary identity (nil if no intermediary).
 	IntermediaryIdentity map[string]interface{}
 
@@ -206,6 +211,18 @@ func EnrichX5CResponseWithProfilesContext(ctx context.Context, req *authzen.Eval
 	// A PRESENT but malformed member never falls back to the legacy path:
 	// wrprc: {} or null or "" is a request that names a registration
 	// certificate and fails to carry one — denied, not reinterpreted.
+	// The intended use the request names (the registrar dataset's
+	// intendedUseIdentifier) is validated before the WRPRC/legacy split: a
+	// malformed member denies in every mode and on either path.
+	intendedUse, intendedUseValid := extractIntendedUseID(req)
+	if !intendedUseValid {
+		result.Decision = false
+		result.FailureReason = map[string]interface{}{
+			"error": "the intended_use_id member is malformed: expected a non-empty string",
+		}
+		return result
+	}
+
 	wrprcToken, wrprcValid, wrprcPresent := extractWRPRC(req)
 	if wrprcPresent {
 		if !wrprcValid {
@@ -304,6 +321,18 @@ func EnrichX5CResponseWithProfilesContext(ctx context.Context, req *authzen.Eval
 			}
 		}
 
+		// The intended use the request's registrar dataset names must be the
+		// one the WRPRC describes (TS 119 475 V1.2.1 Table 9). Both speak for
+		// the fronted relying party, so this holds for intermediated
+		// presentations too. Like an over-request, a mismatch is a policy
+		// finding: strict mode denies it; otherwise it is reported in
+		// reason.intended_use_warnings and the caller's policy decides.
+		if err := rpcert.CheckIntendedUseBinding(intendedUse, ent); err != nil {
+			if recordIntendedUseMismatch(req, result, intendedUse, ent.IntendedUseID, err) {
+				return result
+			}
+		}
+
 		// Requests over the input bounds are refused in every mode: their
 		// claims are never evaluated, so no grant check can be driven into
 		// unbounded work.
@@ -374,6 +403,13 @@ func EnrichX5CResponseWithProfilesContext(ctx context.Context, req *authzen.Eval
 	} else {
 		// The legacy path: the request carried no wrprc member at all (the
 		// pre-EAAP shape) — a present-but-malformed one was denied above.
+		// A named intended use with no WRPRC to confirm it is the same
+		// finding as a WRPRC that carries none.
+		if err := rpcert.CheckIntendedUseBinding(intendedUse, nil); err != nil {
+			if recordIntendedUseMismatch(req, result, intendedUse, "", err) {
+				return result
+			}
+		}
 		// Over-request detection: compare requested attributes against entitlements
 		requestedAttrs := extractRequestedAttributes(req)
 		allowedAttrs := extractAllowedAttributes(req)
@@ -492,6 +528,9 @@ func ApplyEnrichmentToResponse(resp *authzen.EvaluationResponse, enrichment *X5C
 			"privacy_policy_uri":  ent.PrivacyPolicyURI,
 			"registration_status": string(ent.RegistrationStatus),
 		}
+		if ent.IntendedUseID != "" {
+			wrprcMD["intended_use_id"] = ent.IntendedUseID
+		}
 		grants, scopes := claimPathGrantsMetadata(ent.AllowedClaimPaths)
 		wrprcMD["allowed_claim_paths"] = grants
 		if len(scopes) > 0 {
@@ -524,6 +563,14 @@ func ApplyEnrichmentToResponse(resp *authzen.EvaluationResponse, enrichment *X5C
 	// Add profile validation warnings if any
 	if enrichment.ProfileValidationError != "" {
 		resp.Context.Reason["profile_validation_warning"] = enrichment.ProfileValidationError
+	}
+
+	// Add the intended-use mismatch to reason (warn-only mode)
+	if m := enrichment.IntendedUseMismatch; m != nil {
+		resp.Context.Reason["intended_use_warnings"] = map[string]interface{}{
+			"requested": m.Requested,
+			"wrprc":     m.WRPRC,
+		}
 	}
 
 	// Add over-request warnings to reason (warn-only mode)
@@ -773,6 +820,46 @@ func extractWRPRC(req *authzen.EvaluationRequest) (token string, valid bool, pre
 		return "", false, true
 	}
 	return s, true, true
+}
+
+// recordIntendedUseMismatch records an intended-use mismatch on the result and,
+// in strict mode, denies it. It reports whether the evaluation must stop.
+func recordIntendedUseMismatch(req *authzen.EvaluationRequest, result *X5CEnrichmentResult, requested, wrprc string, err error) bool {
+	result.IntendedUseMismatch = &IntendedUseMismatch{Requested: requested, WRPRC: wrprc}
+	if !isStrictEntitlementCheck(req) {
+		return false
+	}
+	result.Decision = false
+	result.FailureReason = map[string]interface{}{
+		"error": "the request's intended use does not bind to the WRPRC",
+		"wrprc": err.Error(),
+	}
+	return true
+}
+
+// IntendedUseMismatch records the intended use a request named and the one
+// its WRPRC describes ("" when the WRPRC carries no intended_use_id).
+type IntendedUseMismatch struct {
+	Requested string
+	WRPRC     string
+}
+
+// extractIntendedUseID returns request.Context["intended_use_id"]. Absent
+// is valid and yields ""; a present member that is not a non-empty string is
+// malformed and must not be read as an absence.
+func extractIntendedUseID(req *authzen.EvaluationRequest) (id string, valid bool) {
+	if req.Context == nil {
+		return "", true
+	}
+	v, ok := req.Context["intended_use_id"]
+	if !ok {
+		return "", true
+	}
+	s, ok := v.(string)
+	if !ok || s == "" {
+		return "", false
+	}
+	return s, true
 }
 
 // requestedClaimGrants builds the requested claim set from EVERY

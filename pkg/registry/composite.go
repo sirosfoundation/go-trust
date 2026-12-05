@@ -278,6 +278,7 @@ func (c *CompositeRegistry) applyLogic(results []compositeResult) *authzen.Evalu
 		mergeTrustAnchors(resp, positive)
 	}
 	mergeDisplayName(resp, positive)
+	mergeRegistrationReport(resp, positive)
 	return resp
 }
 

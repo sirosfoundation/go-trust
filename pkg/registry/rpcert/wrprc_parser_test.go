@@ -446,3 +446,28 @@ func TestParseWRPRCClaims_ServiceIdentifier(t *testing.T) {
 	assert.NoError(t, CheckWRPACWRPRCServiceBinding("https://rp.example/service/a", ent))
 	assert.Error(t, CheckWRPACWRPRCServiceBinding("https://rp.example/service/b", ent))
 }
+
+func TestParseWRPRCClaims_IntendedUseID(t *testing.T) {
+	doc := []byte(`{
+		"sub": "NTRDE-1",
+		"entitlements": ["` + EntitlementServiceProvider + `"],
+		"intended_use_id": "age-check"
+	}`)
+	ent, err := ParseWRPRCClaims(doc)
+	require.NoError(t, err)
+	assert.Equal(t, "age-check", ent.IntendedUseID)
+	assert.NoError(t, CheckIntendedUseBinding("age-check", ent))
+	assert.Error(t, CheckIntendedUseBinding("employment", ent))
+
+	// Absent: the claim is optional (present only if the registry provides it).
+	ent, err = ParseWRPRCClaims([]byte(`{"sub": "NTRDE-1", "entitlements": ["` + EntitlementServiceProvider + `"]}`))
+	require.NoError(t, err)
+	assert.Empty(t, ent.IntendedUseID)
+
+	// A present claim that is not a non-empty string is a malformed WRPRC,
+	// not an absent claim: null or "" would otherwise skip the binding.
+	for _, bad := range []string{`7`, `null`, `""`, `["age-check"]`, `{}`} {
+		_, err = ParseWRPRCClaims([]byte(`{"sub": "NTRDE-1", "entitlements": ["` + EntitlementServiceProvider + `"], "intended_use_id": ` + bad + `}`))
+		assert.Error(t, err, "intended_use_id %s", bad)
+	}
+}
