@@ -534,26 +534,28 @@ policies:
       # action.parameters: both are filtered down to the data-carrying keys
       # (query, requested_attributes, credential_types, purpose, doc_type,
       # intermediary_x5c) before any registry sees them.
-      # constraints:
-      #   allowed_key_types: ["x5c"]
-      #   # Reject resolution-only requests, which return resolved metadata
-      #   # without any key having been presented.
-      #   require_key_binding: true
-      #   # Verifier identifiers returned in the response context
-      #   # (verifier_ids), for wallets that need a stable identifier for the
-      #   # relying party. Off by default. Types: semantic (access certificate
-      #   # only), x509_san_dns, x509_san_uri, decentralized_identifier,
-      #   # openid_federation. Unknown names are rejected at startup. A request can narrow the response to one type with
-      #   # context.verifier_id_type.
-      #   return_verifier_ids: [semantic, x509_san_dns]
-      #
-      #   # Interaction with the whitelist registry: a whitelisted verifier
-      #   # is trusted by key fingerprint (or system-CA chain); when its
-      #   # request is x509_san_dns:<host> and the presented x5c leaf also
-      #   # carries <host> as a dNSName SAN, x509_san_dns is returned. Actions
-      #   # WITHOUT a policy are unaffected as long as default_policy and
-      #   # fail_closed_on_unknown_action are unset. See
-      #   # docs/examples/gdc-verifier-ids-policies.yaml.
+      # This is the default_policy, so its constraints must be explicit: a
+      # default policy without them is refused at startup.
+      constraints:
+        allowed_key_types: ["x5c"]
+        # Reject resolution-only requests, which return resolved metadata
+        # without any key having been presented.
+        require_key_binding: true
+        # Verifier identifiers returned in the response context
+        # (verifier_ids), for wallets that need a stable identifier for the
+        # relying party. Off by default. Types: semantic (access certificate
+        # only), x509_san_dns, x509_san_uri, decentralized_identifier,
+        # openid_federation. Unknown names are rejected at startup. A request can narrow the response to one type with
+        # context.verifier_id_type.
+        # return_verifier_ids: [semantic, x509_san_dns]
+        #
+        # Interaction with the whitelist registry: a whitelisted verifier
+        # is trusted by key fingerprint (or system-CA chain); when its
+        # request is x509_san_dns:<host> and the presented x5c leaf also
+        # carries <host> as a dNSName SAN, x509_san_dns is returned. Once
+        # any policy is configured, a named action WITHOUT a policy is denied
+        # unless fail_closed_on_unknown_action is set to false. See
+        # docs/examples/gdc-verifier-ids-policies.yaml.
 
       etsi:
         service_types:
