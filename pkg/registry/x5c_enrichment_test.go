@@ -1830,36 +1830,93 @@ func TestEnrichX5CResponse_WRPRCIntendedUseBinds(t *testing.T) {
 		return EnrichX5CResponseWithProfiles(&authzen.EvaluationRequest{Context: ctx}, leaf, rpcert.DefaultProfileRegistry(), validator)
 	}
 
-	result := eval(map[string]interface{}{"intended_use_id": "age-check"})
-	assert.True(t, result.Decision, "%v", result.FailureReason)
+	// The matching intended use binds in either mode.
+	for _, strict := range []bool{false, true} {
+		result := eval(map[string]interface{}{"intended_use_id": "age-check", "strict_entitlement_check": strict})
+		assert.True(t, result.Decision, "strict=%v: %v", strict, result.FailureReason)
+		assert.Nil(t, result.IntendedUseMismatch, "strict=%v", strict)
+	}
 
-	result = eval(map[string]interface{}{"intended_use_id": "employment-verification"})
+	// A request that names no intended use has nothing to check.
+	result := eval(map[string]interface{}{"strict_entitlement_check": true})
+	assert.True(t, result.Decision, "%v", result.FailureReason)
+	assert.Nil(t, result.IntendedUseMismatch)
+
+	// A present but malformed member is not an absence, in either mode.
+	for _, strict := range []bool{false, true} {
+		for _, bad := range []interface{}{"", 7, nil, []interface{}{"age-check"}} {
+			result = eval(map[string]interface{}{"intended_use_id": bad, "strict_entitlement_check": strict})
+			assert.False(t, result.Decision, "strict=%v intended_use_id %#v", strict, bad)
+			assert.Contains(t, result.FailureReason["error"], "intended_use_id member is malformed")
+		}
+	}
+}
+
+func TestEnrichX5CResponse_WRPRCIntendedUseMismatchStrictDenies(t *testing.T) {
+	claims := wrprcClaims("")
+	claims["intended_use_id"] = "age-check"
+	token, validator := mintWRPRC(t, claims)
+	req := &authzen.EvaluationRequest{Context: map[string]interface{}{
+		"wrprc":                    token,
+		"intended_use_id":          "employment-verification",
+		"strict_entitlement_check": true,
+	}}
+	result := EnrichX5CResponseWithProfiles(req, wrpacLeaf(t, "LEIXG-FRONTED"), rpcert.DefaultProfileRegistry(), validator)
 	assert.False(t, result.Decision)
 	require.NotNil(t, result.FailureReason)
 	assert.Contains(t, result.FailureReason["error"], "intended use does not bind")
+	assert.Contains(t, result.FailureReason["wrprc"], `describes intended use "age-check"`)
+}
 
-	// A request that names no intended use has nothing to check.
-	result = eval(map[string]interface{}{})
+func TestEnrichX5CResponse_WRPRCIntendedUseMismatchIsReportedWhenNotStrict(t *testing.T) {
+	// Outside strict mode the mismatch is a finding for the caller's policy
+	// (the wallet's notify/enforce mode), as an over-request is: allowed,
+	// and reported in reason.intended_use_warnings.
+	claims := wrprcClaims("")
+	claims["intended_use_id"] = "age-check"
+	token, validator := mintWRPRC(t, claims)
+	req := &authzen.EvaluationRequest{Context: map[string]interface{}{
+		"wrprc":           token,
+		"intended_use_id": "employment-verification",
+	}}
+	result := EnrichX5CResponseWithProfiles(req, wrpacLeaf(t, "LEIXG-FRONTED"), rpcert.DefaultProfileRegistry(), validator)
 	assert.True(t, result.Decision, "%v", result.FailureReason)
+	require.NotNil(t, result.IntendedUseMismatch)
+	assert.Equal(t, "employment-verification", result.IntendedUseMismatch.Requested)
+	assert.Equal(t, "age-check", result.IntendedUseMismatch.WRPRC)
 
-	// A present but malformed member is not an absence.
-	for _, bad := range []interface{}{"", 7, nil, []interface{}{"age-check"}} {
-		result = eval(map[string]interface{}{"intended_use_id": bad})
-		assert.False(t, result.Decision, "intended_use_id %#v", bad)
-	}
+	resp := &authzen.EvaluationResponse{Decision: true}
+	ApplyEnrichmentToResponse(resp, result)
+	require.NotNil(t, resp.Context)
+	assert.Equal(t, map[string]interface{}{
+		"requested": "employment-verification",
+		"wrprc":     "age-check",
+	}, resp.Context.Reason["intended_use_warnings"])
+	md, ok := resp.Context.TrustMetadata.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, "age-check", md["wrprc"].(map[string]interface{})["intended_use_id"])
 }
 
 func TestEnrichX5CResponse_WRPRCWithoutIntendedUseCannotConfirmOne(t *testing.T) {
 	// A WRPRC without intended_use_id cannot confirm the intended use a
-	// request names, so the request is denied rather than waved through.
+	// request names: strict mode denies, warn-only mode reports it with an
+	// empty WRPRC side rather than waving it through silently.
 	token, validator := mintWRPRC(t, wrprcClaims(""))
 	leaf := wrpacLeaf(t, "LEIXG-FRONTED")
-	req := &authzen.EvaluationRequest{Context: map[string]interface{}{
-		"wrprc":           token,
-		"intended_use_id": "age-check",
-	}}
-	result := EnrichX5CResponseWithProfiles(req, leaf, rpcert.DefaultProfileRegistry(), validator)
+	ctx := func(strict bool) map[string]interface{} {
+		return map[string]interface{}{
+			"wrprc":                    token,
+			"intended_use_id":          "age-check",
+			"strict_entitlement_check": strict,
+		}
+	}
+	result := EnrichX5CResponseWithProfiles(&authzen.EvaluationRequest{Context: ctx(true)}, leaf, rpcert.DefaultProfileRegistry(), validator)
 	assert.False(t, result.Decision)
 	require.NotNil(t, result.FailureReason)
 	assert.Contains(t, result.FailureReason["wrprc"], "carries no intended_use_id")
+
+	result = EnrichX5CResponseWithProfiles(&authzen.EvaluationRequest{Context: ctx(false)}, leaf, rpcert.DefaultProfileRegistry(), validator)
+	assert.True(t, result.Decision, "%v", result.FailureReason)
+	require.NotNil(t, result.IntendedUseMismatch)
+	assert.Equal(t, "", result.IntendedUseMismatch.WRPRC)
 }
