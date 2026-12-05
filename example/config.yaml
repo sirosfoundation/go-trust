@@ -552,9 +552,9 @@ policies:
         # Interaction with the whitelist registry: a whitelisted verifier
         # is trusted by key fingerprint (or system-CA chain); when its
         # request is x509_san_dns:<host> and the presented x5c leaf also
-        # carries <host> as a dNSName SAN, x509_san_dns is returned. Actions
-        # WITHOUT a policy are unaffected as long as default_policy and
-        # fail_closed_on_unknown_action are unset. See
+        # carries <host> as a dNSName SAN, x509_san_dns is returned. Once
+        # any policy is configured, a named action WITHOUT a policy is denied
+        # unless fail_closed_on_unknown_action is set to false. See
         # docs/examples/gdc-verifier-ids-policies.yaml.
 
       etsi:
