@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"crypto/x509"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -303,6 +304,18 @@ func EnrichX5CResponseWithProfilesContext(ctx context.Context, req *authzen.Eval
 			}
 		}
 
+		// Requests over the input bounds are refused in every mode: their
+		// claims are never evaluated, so no grant check can be driven into
+		// unbounded work.
+		if err := requestWithinBounds(req); err != nil {
+			result.Decision = false
+			result.FailureReason = map[string]interface{}{
+				"error": "the request exceeds the limits for claim-grant checking",
+				"limit": err.Error(),
+			}
+			return result
+		}
+
 		// A whole-credential request — a DCQL credential query without
 		// `claims` — is checked FIRST and unconditionally: a MIXED query
 		// (one claims-less credential beside one with claims) must not slip
@@ -464,7 +477,7 @@ func ApplyEnrichmentToResponse(resp *authzen.EvaluationResponse, enrichment *X5C
 			trustMetadata = make(map[string]interface{})
 		}
 		ent := enrichment.WRPRCEntitlements
-		trustMetadata["wrprc"] = map[string]interface{}{
+		wrprcMD := map[string]interface{}{
 			"fronted_rp_id":         ent.Subject.ID,
 			"fronted_rp_legal_name": ent.Subject.LegalName,
 			"acting_intermediary":   ent.ActingIntermediary,
@@ -476,10 +489,15 @@ func ApplyEnrichmentToResponse(resp *authzen.EvaluationResponse, enrichment *X5C
 			// namespace alone, and a consumer cannot distinguish it from a
 			// grant for [namespace, portrait] without the full paths.
 			"allowed_attributes":  ent.AllowedAttributes,
-			"allowed_claim_paths": claimPathGrantsMetadata(ent.AllowedClaimPaths),
 			"privacy_policy_uri":  ent.PrivacyPolicyURI,
 			"registration_status": string(ent.RegistrationStatus),
 		}
+		grants, scopes := claimPathGrantsMetadata(ent.AllowedClaimPaths)
+		wrprcMD["allowed_claim_paths"] = grants
+		if len(scopes) > 0 {
+			wrprcMD["type_scopes"] = scopes
+		}
+		trustMetadata["wrprc"] = wrprcMD
 	}
 
 	if trustMetadata != nil {
@@ -638,6 +656,30 @@ func extractRequestedAttributes(req *authzen.EvaluationRequest) []string {
 	return nil
 }
 
+// requestWithinBounds checks every DCQL query and the flat
+// requested_attributes list the request carries against the rpcert bounds.
+func requestWithinBounds(req *authzen.EvaluationRequest) error {
+	claims := 0
+	if req.Context != nil {
+		claims = len(extractStringSliceFromContext(req.Context, "requested_attributes"))
+	}
+	for _, raw := range dcqlQueries(req) {
+		q := rpcert.ParseDCQLQuery(raw)
+		if err := rpcert.CheckDCQLBounds(q); err != nil {
+			return err
+		}
+		if q != nil {
+			for _, c := range q.Credentials {
+				claims += len(c.Claims)
+			}
+		}
+	}
+	if claims > rpcert.MaxClaims {
+		return fmt.Errorf("the request names %d claims, over the limit of %d", claims, rpcert.MaxClaims)
+	}
+	return nil
+}
+
 // requestsWholeCredential reports whether the request's DCQL carries a
 // credential query WITHOUT claims — a request for the entire credential,
 // which no attribute-level grant can represent.
@@ -661,16 +703,42 @@ func requestsWholeCredential(req *authzen.EvaluationRequest) bool {
 
 // claimPathGrantsMetadata renders the registrar's exact claim-path grants
 // for response consumers: each entry the credential format and the full
-// claim path at its native granularity.
-func claimPathGrantsMetadata(grants []rpcert.ClaimPathGrant) []map[string]interface{} {
+// claim path at its native granularity. A typed grant names its credential
+// types by "type_scope", an index into the returned scopes, so a type list
+// shared by many claims is rendered once rather than once per claim.
+func claimPathGrantsMetadata(grants []rpcert.ClaimPathGrant) ([]map[string]interface{}, [][]string) {
 	out := make([]map[string]interface{}, 0, len(grants))
+	var scopes [][]string
+	index := map[string]int{}
+	// The grants of one credential share its Types slice, so a lookup by
+	// slice identity avoids rebuilding the content key for every claim.
+	type sliceID struct {
+		first *string
+		n     int
+	}
+	byIdentity := map[sliceID]int{}
 	for _, grant := range grants {
-		out = append(out, map[string]interface{}{
+		entry := map[string]interface{}{
 			"format": grant.Format,
 			"path":   append([]string(nil), grant.Path...),
-		})
+		}
+		if len(grant.Types) > 0 {
+			sid := sliceID{&grant.Types[0], len(grant.Types)}
+			id, ok := byIdentity[sid]
+			if !ok {
+				key := claimPathKey("", grant.Types, nil)
+				if id, ok = index[key]; !ok {
+					id = len(scopes)
+					index[key] = id
+					scopes = append(scopes, append([]string(nil), grant.Types...))
+				}
+				byIdentity[sid] = id
+			}
+			entry["type_scope"] = id
+		}
+		out = append(out, entry)
 	}
-	return out
+	return out, scopes
 }
 
 // denyOverRequest marks the enrichment result as a strict-mode over-request
@@ -716,7 +784,22 @@ func extractWRPRC(req *authzen.EvaluationRequest) (token string, valid bool, pre
 func requestedClaimGrants(req *authzen.EvaluationRequest) []rpcert.ClaimPathGrant {
 	var requested []rpcert.ClaimPathGrant
 	seen := map[string]bool{}
-	add := func(format string, path []string) {
+	// Each distinct (format, types) scope is interned once and the claim
+	// keys carry its number, so key memory is linear in the request size
+	// rather than claims × scope size. Flat entries have a scope of their
+	// own that no DCQL format can collide with.
+	const flatScope = -1
+	scopes := map[string]int{}
+	scopeID := func(format string, types []string) int {
+		k := claimPathKey(format, types, nil)
+		id, ok := scopes[k]
+		if !ok {
+			id = len(scopes)
+			scopes[k] = id
+		}
+		return id
+	}
+	add := func(scope int, format string, types, path []string, flat bool) {
 		if len(path) == 0 {
 			return
 		}
@@ -726,25 +809,29 @@ func requestedClaimGrants(req *authzen.EvaluationRequest) []rpcert.ClaimPathGran
 		// requested-claim count: a quadratic scan would let a hostile
 		// 20,000-claim request force ~200 million comparisons before the
 		// request can be denied.
-		key := claimPathKey(format, path)
+		key := claimPathKey(strconv.Itoa(scope), nil, path)
 		if seen[key] {
 			return
 		}
 		seen[key] = true
-		requested = append(requested, rpcert.ClaimPathGrant{Format: format, Path: path})
+		requested = append(requested, rpcert.ClaimPathGrant{Format: format, Path: path, Types: types, Flat: flat})
 	}
 	if req.Context != nil {
 		for _, name := range extractStringSliceFromContext(req.Context, "requested_attributes") {
 			if name != "" {
-				add("", []string{name})
+				add(flatScope, "", nil, []string{name}, true)
 			}
 		}
 	}
 	for _, raw := range dcqlQueries(req) {
 		if dcql := rpcert.ParseDCQLQuery(raw); dcql != nil {
 			for _, cred := range dcql.Credentials {
+				// The claims are scoped by the credential types the query
+				// names: a grant for one vct does not cover another.
+				types := rpcert.CredentialTypes(cred.Format, cred.Meta)
+				scope := scopeID(cred.Format, types)
 				for _, claim := range cred.Claims {
-					add(cred.Format, claim.Path)
+					add(scope, cred.Format, types, claim.Path, false)
 				}
 			}
 		}
@@ -752,11 +839,12 @@ func requestedClaimGrants(req *authzen.EvaluationRequest) []rpcert.ClaimPathGran
 	return requested
 }
 
-// claimPathKey builds an injective string key for a (format, path) claim
-// grant: every field length-prefixed as <len>:<content>, so no two distinct
-// pairs produce the same key — the parse is deterministic at every step —
-// and deduplication stays linear in the requested-claim count.
-func claimPathKey(format string, path []string) string {
+// claimPathKey builds an injective string key for a (format, types, path)
+// claim grant: every field length-prefixed as <len>:<content>, and the type
+// list preceded by its count, so no two distinct triples produce the same
+// key — the parse is deterministic at every step — and deduplication stays
+// linear in the requested-claim count.
+func claimPathKey(format string, types, path []string) string {
 	var b strings.Builder
 	writeField := func(field string) {
 		b.WriteString(strconv.Itoa(len(field)))
@@ -764,6 +852,10 @@ func claimPathKey(format string, path []string) string {
 		b.WriteString(field)
 	}
 	writeField(format)
+	writeField(strconv.Itoa(len(types)))
+	for _, t := range types {
+		writeField(t)
+	}
 	for _, segment := range path {
 		writeField(segment)
 	}

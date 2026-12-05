@@ -121,6 +121,12 @@ func ParseWRPRCClaims(payload []byte) (*RPEntitlements, error) {
 	}
 	ent.StatusListURI, ent.StatusListIndex = uri, idx
 
+	if err := checkWRPRCBounds(p.Credentials); err != nil {
+		return nil, err
+	}
+	if err := validateGrantTypes(p.Credentials); err != nil {
+		return nil, err
+	}
 	ent.AllowedAttributes = topLevelClaimNames(p.Credentials)
 	ent.AllowedClaimPaths = claimPathGrants(p.Credentials)
 	ent.ProvidedAttestations = credentialQueries(firstNonEmptyCreds(p.ProvidesAttestations, p.ProvidedAttestations))
@@ -244,6 +250,50 @@ type wrprcCredential struct {
 	Meta   map[string]any `json:"meta,omitempty"`
 	Claim  []wrprcClaim   `json:"claim,omitempty"`
 	Claims []wrprcClaim   `json:"claims,omitempty"`
+}
+
+// grantTypeMembers are the meta members that constrain a grant to
+// credential types. doctype_values is no DCQL member, but a registrar that
+// writes it means a constraint, so it must not pass as "no constraint".
+var grantTypeMembers = []string{"vct_values", "doctype_value", "doctype_values"}
+
+// validateGrantTypes refuses a WRPRC whose credential grant carries a type
+// constraint that names no usable type. A grant without types covers every
+// credential type, so a malformed constraint - an empty or non-list
+// vct_values, a non-string entry, a doctype on an SD-JWT grant - would
+// otherwise widen the grant instead of narrowing it.
+func validateGrantTypes(creds []wrprcCredential) error {
+	for i, c := range creds {
+		constrained := false
+		for _, m := range grantTypeMembers {
+			if _, ok := c.Meta[m]; ok {
+				constrained = true
+			}
+		}
+		if !constrained {
+			continue
+		}
+		if v, ok := c.Meta["vct_values"]; ok {
+			list, isList := v.([]any)
+			if !isList || len(list) == 0 {
+				return fmt.Errorf("wrprc: credentials[%d]: meta.vct_values must be a non-empty list of strings", i)
+			}
+			for _, e := range list {
+				if s, isString := e.(string); !isString || s == "" {
+					return fmt.Errorf("wrprc: credentials[%d]: meta.vct_values must be a non-empty list of strings", i)
+				}
+			}
+		}
+		if v, ok := c.Meta["doctype_value"]; ok {
+			if s, isString := v.(string); !isString || s == "" {
+				return fmt.Errorf("wrprc: credentials[%d]: meta.doctype_value must be a non-empty string", i)
+			}
+		}
+		if len(CredentialTypes(c.Format, c.Meta)) == 0 {
+			return fmt.Errorf("wrprc: credentials[%d]: meta constrains the credential type, but names no type for format %q", i, c.Format)
+		}
+	}
+	return nil
 }
 
 // entries returns whichever spelling of the claim list this query used.

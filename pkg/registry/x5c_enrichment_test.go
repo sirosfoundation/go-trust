@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1592,7 +1593,8 @@ func TestApplyEnrichmentToResponse_IncludesExactClaimPathGrants(t *testing.T) {
 func TestEnrichX5CResponse_WRPRCLargeRequestedSetStaysLinear(t *testing.T) {
 	// A hostile request listing 20,000 distinct claims must cost linear
 	// work, not the ~200 million comparisons a quadratic deduplication
-	// scan would force — and the over-request still denies in strict mode.
+	// scan would force. It is over the claim bound, so it is denied with
+	// the limit named before any grant check runs.
 	token, validator := mintWRPRC(t, wrprcClaims(""))
 	leaf := wrpacLeaf(t, "LEIXG-FRONTED")
 	claims := make([]string, 0, 20_000)
@@ -1609,9 +1611,209 @@ func TestEnrichX5CResponse_WRPRCLargeRequestedSetStaysLinear(t *testing.T) {
 	result := EnrichX5CResponseWithProfiles(req, leaf, rpcert.DefaultProfileRegistry(), validator)
 	elapsed := time.Since(started)
 	assert.False(t, result.Decision)
-	require.NotNil(t, result.OverRequest)
-	assert.True(t, result.OverRequest.IsOverRequest)
+	require.NotNil(t, result.FailureReason)
+	assert.Contains(t, result.FailureReason["limit"], "claims")
 	// Linear work: the 20,000-claim request completes in well under a
 	// second (a quadratic scan would take orders of magnitude longer).
 	assert.Less(t, elapsed, 5*time.Second, "the requested-set handling must stay linear")
+}
+
+func TestEnrichX5CResponse_WRPRCGrantIsScopedByCredentialType(t *testing.T) {
+	// A grant for one vct does not cover the same claim path in another
+	// credential type: an SD-JWT grant for the PID's given_name must not let
+	// the RP ask for given_name from any credential at all.
+	claims := wrprcClaims("")
+	claims["credentials"] = []map[string]interface{}{{
+		"format": "dc+sd-jwt",
+		"meta":   map[string]interface{}{"vct_values": []string{"urn:eudi:pid:1"}},
+		"claim":  []map[string]interface{}{{"path": []string{"given_name"}}},
+	}}
+	token, validator := mintWRPRC(t, claims)
+	leaf := wrpacLeaf(t, "LEIXG-FRONTED")
+	query := func(vct string) map[string]interface{} {
+		return map[string]interface{}{"credentials": []interface{}{map[string]interface{}{
+			"id": "q", "format": "dc+sd-jwt",
+			"meta":   map[string]interface{}{"vct_values": []interface{}{vct}},
+			"claims": []interface{}{map[string]interface{}{"path": []interface{}{"given_name"}}},
+		}}}
+	}
+
+	req := &authzen.EvaluationRequest{Context: map[string]interface{}{
+		"wrprc": token, "query": query("urn:example:other:1"), "strict_entitlement_check": true,
+	}}
+	result := EnrichX5CResponseWithProfiles(req, leaf, rpcert.DefaultProfileRegistry(), validator)
+	assert.False(t, result.Decision)
+	require.NotNil(t, result.FailureReason)
+	assert.Contains(t, result.FailureReason["error"], "beyond their entitlements")
+
+	req.Context["query"] = query("urn:eudi:pid:1")
+	result = EnrichX5CResponseWithProfiles(req, leaf, rpcert.DefaultProfileRegistry(), validator)
+	assert.True(t, result.Decision, "%v", result.FailureReason)
+
+	// The grant's types reach the response metadata.
+	resp := &authzen.EvaluationResponse{Decision: true}
+	ApplyEnrichmentToResponse(resp, result)
+	md := resp.Context.TrustMetadata.(map[string]interface{})["wrprc"].(map[string]interface{})
+	grants := md["allowed_claim_paths"].([]map[string]interface{})
+	require.Len(t, grants, 1)
+	assert.Equal(t, 0, grants[0]["type_scope"])
+	assert.Equal(t, [][]string{{"urn:eudi:pid:1"}}, md["type_scopes"])
+}
+
+func TestEnrichX5CResponse_WRPRCSamePathInAnotherTypeIsNotDeduplicated(t *testing.T) {
+	// Two credential queries for the same format and path but different
+	// types are two requests: merging them would hide the ungranted one
+	// behind the granted one.
+	claims := wrprcClaims("")
+	claims["credentials"] = []map[string]interface{}{{
+		"format": "dc+sd-jwt",
+		"meta":   map[string]interface{}{"vct_values": []string{"urn:eudi:pid:1"}},
+		"claim":  []map[string]interface{}{{"path": []string{"given_name"}}},
+	}}
+	token, validator := mintWRPRC(t, claims)
+	cred := func(id, vct string) map[string]interface{} {
+		return map[string]interface{}{
+			"id": id, "format": "dc+sd-jwt",
+			"meta":   map[string]interface{}{"vct_values": []interface{}{vct}},
+			"claims": []interface{}{map[string]interface{}{"path": []interface{}{"given_name"}}},
+		}
+	}
+	req := &authzen.EvaluationRequest{Context: map[string]interface{}{
+		"wrprc":                    token,
+		"query":                    map[string]interface{}{"credentials": []interface{}{cred("pid", "urn:eudi:pid:1"), cred("other", "urn:example:other:1")}},
+		"strict_entitlement_check": true,
+	}}
+	result := EnrichX5CResponseWithProfiles(req, wrpacLeaf(t, "LEIXG-FRONTED"), rpcert.DefaultProfileRegistry(), validator)
+	assert.False(t, result.Decision)
+	require.NotNil(t, result.OverRequest)
+	assert.Equal(t, []string{"given_name"}, result.OverRequest.OverRequested)
+}
+
+func TestEnrichX5CResponse_WRPRCTypeScopingCannotBeSidestepped(t *testing.T) {
+	claims := wrprcClaims("")
+	claims["credentials"] = []map[string]interface{}{{
+		"format": "dc+sd-jwt",
+		"meta":   map[string]interface{}{"vct_values": []string{"urn:eudi:pid:1"}},
+		"claim":  []map[string]interface{}{{"path": []string{"given_name"}}},
+	}}
+	token, validator := mintWRPRC(t, claims)
+	leaf := wrpacLeaf(t, "LEIXG-FRONTED")
+	cred := func(meta map[string]interface{}, format interface{}) map[string]interface{} {
+		c := map[string]interface{}{
+			"id": "q", "meta": meta,
+			"claims": []interface{}{map[string]interface{}{"path": []interface{}{"given_name"}}},
+		}
+		if format != nil {
+			c["format"] = format
+		}
+		return c
+	}
+	pid := map[string]interface{}{"vct_values": []interface{}{"urn:eudi:pid:1"}}
+	other := map[string]interface{}{"vct_values": []interface{}{"urn:example:other:1"}}
+	for name, c := range map[string]struct {
+		cred  map[string]interface{}
+		attrs []string
+	}{
+		"an SD-JWT query borrowing an mdoc doctype":              {cred: cred(map[string]interface{}{"doctype_value": "urn:eudi:pid:1"}, "dc+sd-jwt")},
+		"a query without a format":                               {cred: cred(pid, nil)},
+		"a query with a non-string format":                       {cred: cred(pid, 7)},
+		"a flat attribute beside an ungranted type":              {cred: cred(other, "dc+sd-jwt"), attrs: []string{"given_name"}},
+		"a flat attribute beside a query without format or type": {cred: cred(nil, nil), attrs: []string{"given_name"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := map[string]interface{}{
+				"wrprc": token, "strict_entitlement_check": true,
+				"query": map[string]interface{}{"credentials": []interface{}{c.cred}},
+			}
+			if c.attrs != nil {
+				ctx["requested_attributes"] = c.attrs
+			}
+			result := EnrichX5CResponseWithProfiles(&authzen.EvaluationRequest{Context: ctx}, leaf, rpcert.DefaultProfileRegistry(), validator)
+			assert.False(t, result.Decision)
+		})
+	}
+}
+
+func TestClaimPathGrantsMetadata_TypeScopesRenderedOnce(t *testing.T) {
+	pid := []string{"urn:eudi:pid:1"}
+	grants, scopes := claimPathGrantsMetadata([]rpcert.ClaimPathGrant{
+		{Format: "dc+sd-jwt", Path: []string{"given_name"}, Types: pid},
+		{Format: "dc+sd-jwt", Path: []string{"family_name"}, Types: pid},
+		{Format: "mso_mdoc", Path: []string{"ns", "age_over_18"}, Types: []string{"ns"}},
+		{Format: "dc+sd-jwt", Path: []string{"email"}},
+	})
+	assert.Equal(t, [][]string{pid, {"ns"}}, scopes)
+	assert.Equal(t, 0, grants[0]["type_scope"])
+	assert.Equal(t, 0, grants[1]["type_scope"])
+	assert.Equal(t, 1, grants[2]["type_scope"])
+	assert.NotContains(t, grants[3], "type_scope")
+}
+
+func TestClaimPathGrantsMetadata_EqualListsShareAScope(t *testing.T) {
+	_, scopes := claimPathGrantsMetadata([]rpcert.ClaimPathGrant{
+		{Format: "dc+sd-jwt", Path: []string{"a"}, Types: []string{"urn:x"}},
+		{Format: "dc+sd-jwt", Path: []string{"b"}, Types: []string{"urn:x"}},
+	})
+	assert.Len(t, scopes, 1, "independently allocated equal lists are one scope")
+}
+
+// The work per grant does not grow with the size of a type list its
+// credential shares: 1000 grants sharing 500 types allocate about as much
+// as 1000 grants sharing one.
+func TestClaimPathGrantsMetadata_SharedTypesAreNotReprocessedPerClaim(t *testing.T) {
+	grantsWith := func(nTypes int) []rpcert.ClaimPathGrant {
+		types := make([]string, nTypes)
+		for i := range types {
+			types[i] = fmt.Sprintf("urn:example:type:%06d", i)
+		}
+		grants := make([]rpcert.ClaimPathGrant, 1000)
+		for i := range grants {
+			grants[i] = rpcert.ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{fmt.Sprintf("c%d", i)}, Types: types}
+		}
+		return grants
+	}
+	allocated := func(grants []rpcert.ClaimPathGrant) uint64 {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		claimPathGrantsMetadata(grants)
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	small, large := allocated(grantsWith(1)), allocated(grantsWith(500))
+	assert.Less(t, large, small+(1<<20), "allocation grew with claims x types: %d vs %d bytes", large, small)
+}
+
+// A request over the claim-grant bounds is denied in every mode, with the
+// limit named, before any grant check runs.
+func TestEnrichX5CResponse_WRPRCRequestOverBoundsDenies(t *testing.T) {
+	token, validator := mintWRPRC(t, wrprcClaims(""))
+	leaf := wrpacLeaf(t, "LEIXG-FRONTED")
+
+	creds := make([]interface{}, rpcert.MaxCredentials+1)
+	for i := range creds {
+		creds[i] = map[string]interface{}{"id": fmt.Sprintf("c%d", i), "format": "dc+sd-jwt",
+			"claims": []interface{}{map[string]interface{}{"path": []interface{}{"given_name"}}}}
+	}
+	req := &authzen.EvaluationRequest{Context: map[string]interface{}{
+		"wrprc": token,
+		"query": map[string]interface{}{"credentials": creds},
+	}}
+	result := EnrichX5CResponseWithProfiles(req, leaf, rpcert.DefaultProfileRegistry(), validator)
+	assert.False(t, result.Decision, "over the DCQL bounds, non-strict")
+	require.NotNil(t, result.FailureReason)
+	assert.Contains(t, result.FailureReason["limit"], "credential queries")
+
+	attrs := make([]interface{}, rpcert.MaxClaims+1)
+	for i := range attrs {
+		attrs[i] = fmt.Sprintf("a%d", i)
+	}
+	req = &authzen.EvaluationRequest{Context: map[string]interface{}{
+		"wrprc":                token,
+		"requested_attributes": attrs,
+	}}
+	result = EnrichX5CResponseWithProfiles(req, leaf, rpcert.DefaultProfileRegistry(), validator)
+	assert.False(t, result.Decision, "over the claim bound via requested_attributes, non-strict")
+	require.NotNil(t, result.FailureReason)
+	assert.Contains(t, result.FailureReason["limit"], "claims")
 }

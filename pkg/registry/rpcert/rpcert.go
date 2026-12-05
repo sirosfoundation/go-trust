@@ -8,6 +8,7 @@ package rpcert
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -342,6 +343,17 @@ type ClaimPathGrant struct {
 	// Path is the full claim path (e.g. ["given_name"] or
 	// ["org.iso.18013.5.1", "age_over_18"]).
 	Path []string `json:"path"`
+
+	// Types are the credential types the query names in its meta — the
+	// vct_values of an SD-JWT VC query, the doctype_value of an mdoc
+	// query (see CredentialTypes). Empty when the query names none, and
+	// for a flat requested_attributes entry.
+	Types []string `json:"types,omitempty"`
+
+	// Flat marks a requested claim from a flat requested_attributes entry,
+	// which names no credential and matches by path alone. A requested claim
+	// from a DCQL query is never flat, even when its format is missing.
+	Flat bool `json:"-"`
 }
 
 // claimPathGrants extracts the grant paths from the WRPRC's credential
@@ -349,9 +361,11 @@ type ClaimPathGrant struct {
 func claimPathGrants(creds []wrprcCredential) []ClaimPathGrant {
 	var grants []ClaimPathGrant
 	for _, cred := range creds {
+		// One type list per credential, shared by its claims' grants.
+		types := CredentialTypes(cred.Format, cred.Meta)
 		for _, claim := range cred.entries() {
 			if len(claim.Path) > 0 {
-				grants = append(grants, ClaimPathGrant{Format: cred.Format, Path: claim.Path})
+				grants = append(grants, ClaimPathGrant{Format: cred.Format, Path: claim.Path, Types: types})
 			}
 		}
 	}
@@ -373,26 +387,31 @@ func EqualClaimPath(a, b []string) bool {
 
 // DetectOverRequestPaths compares the requested claims against the
 // registrar's granted claim paths at their native granularity. A requested
-// claim is allowed only when a grant carries the exact same path — with the
-// credential format matched whenever both sides name one; a format-less
-// representation matches by path alone. Every unmatched requested claim is
-// an over-request. An empty grant set is an authoritative empty grant: every
-// requested claim is an over-request.
+// claim is allowed only when grants carry the exact same path — with the
+// credential format matched whenever both sides name one — and cover every
+// credential type the request names:
+//
+//   - A request entry from a DCQL query (Format set) is scoped by the types
+//     its query names. Each one must be covered by a matching grant: a typed
+//     grant covers its own types, an untyped grant (a WRPRC query without
+//     meta) covers any type. A DCQL entry naming no type matches only an
+//     untyped grant, so a query that leaves its type open cannot use a grant
+//     scoped to one type.
+//   - A flat requested_attributes entry (Flat) names no credential and
+//     matches by path alone.
+//   - A DCQL entry without a format is malformed (format is required) and
+//     matches nothing.
+//
+// Every unmatched requested claim is an over-request. An empty grant set is
+// an authoritative empty grant: every requested claim is an over-request.
 func DetectOverRequestPaths(entitlements *RPEntitlements, requested []ClaimPathGrant) *OverRequestResult {
 	if entitlements == nil {
 		return &OverRequestResult{Requested: claimPathNames(requested)}
 	}
 	var allowed, over []string
+	cov := grantCoverage{grants: entitlements.AllowedClaimPaths}
 	for _, req := range requested {
-		granted := false
-		for _, grant := range entitlements.AllowedClaimPaths {
-			if (grant.Format == "" || req.Format == "" || grant.Format == req.Format) &&
-				EqualClaimPath(grant.Path, req.Path) {
-				granted = true
-				break
-			}
-		}
-		if granted {
+		if cov.granted(req) {
 			allowed = append(allowed, strings.Join(req.Path, "."))
 		} else {
 			over = append(over, strings.Join(req.Path, "."))
@@ -404,6 +423,255 @@ func DetectOverRequestPaths(entitlements *RPEntitlements, requested []ClaimPathG
 		OverRequested: over,
 		IsOverRequest: len(over) > 0,
 	}
+}
+
+// grantCoverage answers whether the grants allow a requested claim. The
+// grants matching one format and path are collected once per evaluation,
+// and each credential's type list becomes one membership set shared by all
+// of its paths, so neither many types per request nor many paths per
+// credential multiply the memory.
+//
+// All of it - scanning grants, caching list references, building sets and
+// unions, and every type lookup - is charged to one work budget per
+// evaluation. Once it is spent, every further claim is not granted and
+// nothing more is cached: an over-request, never a widened grant.
+type grantCoverage struct {
+	grants   []ClaimPathGrant
+	memo     map[coverageKey]*pathCoverage
+	sets     map[typeListID]map[string]bool
+	combined map[string]map[string]bool // union sets, by the lists they join
+	byPath   map[string][]int           // grant indices by path, built once
+	work     int                        // units of work charged so far
+}
+
+// maxCoverageWork bounds the work of one evaluation. Realistic WRPRCs and
+// requests use a tiny fraction of it.
+const maxCoverageWork = 1 << 21
+
+// spend charges n units of work. It reports false, and marks the budget
+// spent for good, once the total would exceed maxCoverageWork.
+func (c *grantCoverage) spend(n int) bool {
+	if c.work > maxCoverageWork || n > maxCoverageWork-c.work {
+		c.work = maxCoverageWork + 1
+		return false
+	}
+	c.work += n
+	return true
+}
+
+// coverageKey names one (format, path). The format field shares the
+// request's string rather than copying it into each key, so a long format
+// across many claims costs nothing per claim.
+type coverageKey struct {
+	format string
+	path   string
+}
+
+// typeListID identifies a Types slice: the grants of one credential share it.
+type typeListID struct {
+	first *string
+	n     int
+}
+
+// pathCoverage is what the grants for one (format, path) allow. It keeps
+// the type lists by reference; their sets are built on first typed use.
+type pathCoverage struct {
+	matched bool            // some grant has this path (and a compatible format)
+	anyType bool            // one of them is untyped and so covers any type
+	lists   [][]string      // the type lists of the typed ones
+	cover   map[string]bool // their union, built on first typed use
+}
+
+// granted reports whether the grants allow one requested claim - see
+// DetectOverRequestPaths for the type rules.
+func (c *grantCoverage) granted(req ClaimPathGrant) bool {
+	if !req.Flat && req.Format == "" {
+		return false
+	}
+	pc := c.coverage(req.Format, req.Path)
+	if pc == nil || !pc.matched {
+		return false
+	}
+	// A flat entry names no credential; an untyped grant covers any type.
+	if req.Flat || pc.anyType {
+		return true
+	}
+	if len(req.Types) == 0 {
+		return false
+	}
+	// A union built for an earlier request answers each type in one lookup.
+	if pc.cover != nil {
+		return c.allIn(pc.cover, req.Types)
+	}
+	// One requested type: probe each list's shared set; no union is built.
+	if len(req.Types) == 1 || len(pc.lists) == 1 {
+		for _, t := range req.Types {
+			if !c.listsCover(pc.lists, t) {
+				return false
+			}
+		}
+		return true
+	}
+	cover := c.union(pc)
+	if cover == nil {
+		return false // budget spent: fail closed
+	}
+	return c.allIn(cover, req.Types)
+}
+
+// allIn reports whether every type is in the set, charging one unit each.
+func (c *grantCoverage) allIn(set map[string]bool, types []string) bool {
+	if !c.spend(len(types)) {
+		return false
+	}
+	for _, t := range types {
+		if !set[t] {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *grantCoverage) listsCover(lists [][]string, t string) bool {
+	for _, l := range lists {
+		if !c.spend(1) {
+			return false
+		}
+		s := c.set(l)
+		if s == nil {
+			return false
+		}
+		if s[t] {
+			return true
+		}
+	}
+	return false
+}
+
+// union returns the types a path's grants cover, for a request naming
+// several types. One list is its own set; several are joined once per
+// distinct collection of lists and shared by every path with the same
+// grants. It returns nil once the budget is spent.
+func (c *grantCoverage) union(pc *pathCoverage) map[string]bool {
+	if pc.cover != nil {
+		return pc.cover
+	}
+	if len(pc.lists) == 1 {
+		pc.cover = c.set(pc.lists[0])
+		return pc.cover
+	}
+	if !c.spend(len(pc.lists)) {
+		return nil
+	}
+	var key strings.Builder
+	for _, l := range pc.lists {
+		fmt.Fprintf(&key, "%p:%d;", &l[0], len(l))
+	}
+	k := key.String()
+	if u, ok := c.combined[k]; ok {
+		pc.cover = u
+		return u
+	}
+	size := 0
+	for _, l := range pc.lists {
+		size += len(l)
+	}
+	if !c.spend(size) {
+		return nil
+	}
+	u := make(map[string]bool, size)
+	for _, l := range pc.lists {
+		for _, t := range l {
+			u[t] = true
+		}
+	}
+	if c.combined == nil {
+		c.combined = make(map[string]map[string]bool)
+	}
+	c.combined[k] = u
+	pc.cover = u
+	return u
+}
+
+// set returns the membership set of one type list, built once per list, or
+// nil once the budget is spent.
+func (c *grantCoverage) set(list []string) map[string]bool {
+	id := typeListID{&list[0], len(list)}
+	if s, ok := c.sets[id]; ok {
+		return s
+	}
+	if !c.spend(len(list)) {
+		return nil
+	}
+	s := make(map[string]bool, len(list))
+	for _, t := range list {
+		s[t] = true
+	}
+	if c.sets == nil {
+		c.sets = make(map[typeListID]map[string]bool)
+	}
+	c.sets[id] = s
+	return s
+}
+
+// coverage returns what the grants for one (format, path) allow, or nil
+// once the budget is spent. Grants are indexed by path once; building one
+// coverage is charged the grants on that path, which bounds the list
+// references it keeps.
+func (c *grantCoverage) coverage(format string, path []string) *pathCoverage {
+	pk := pathKey(path)
+	k := coverageKey{format: format, path: pk}
+	if pc, ok := c.memo[k]; ok {
+		return pc
+	}
+	if c.byPath == nil {
+		if !c.spend(len(c.grants)) {
+			return nil
+		}
+		c.byPath = make(map[string][]int)
+		for i, g := range c.grants {
+			gk := pathKey(g.Path)
+			c.byPath[gk] = append(c.byPath[gk], i)
+		}
+	}
+	candidates := c.byPath[pk]
+	if !c.spend(len(candidates) + 1) {
+		return nil
+	}
+	pc := &pathCoverage{}
+	seen := map[typeListID]bool{}
+	for _, i := range candidates {
+		grant := c.grants[i]
+		if grant.Format != "" && format != "" && grant.Format != format {
+			continue
+		}
+		pc.matched = true
+		if len(grant.Types) == 0 {
+			pc.anyType = true
+			continue
+		}
+		id := typeListID{&grant.Types[0], len(grant.Types)}
+		if !seen[id] {
+			seen[id] = true
+			pc.lists = append(pc.lists, grant.Types)
+		}
+	}
+	if c.memo == nil {
+		c.memo = make(map[coverageKey]*pathCoverage)
+	}
+	c.memo[k] = pc
+	return pc
+}
+
+// pathKey encodes a claim path unambiguously (length-prefixed elements).
+func pathKey(path []string) string {
+	var key strings.Builder
+	for _, e := range path {
+		key.WriteString(strconv.Itoa(len(e)))
+		key.WriteByte(':')
+		key.WriteString(e)
+	}
+	return key.String()
 }
 
 // claimPathNames renders the paths as dotted display names.
