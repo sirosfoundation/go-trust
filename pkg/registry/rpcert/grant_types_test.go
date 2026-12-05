@@ -226,7 +226,7 @@ func TestDetectOverRequestPaths_OverlappingGrantsSingleTypeBuildNoUnions(t *test
 // Multi-type requests on such paths build unions only up to the budget;
 // past it the claim is not granted (fail closed), never widened.
 func TestGrantCoverage_UnionBudgetFailsClosed(t *testing.T) {
-	const n = 1000
+	const n = 1500 // 1500 unions of 1501 entries exceed the budget
 	shared := make([]string, n)
 	for i := range shared {
 		shared[i] = fmt.Sprintf("urn:example:type:%04d", i)
@@ -248,7 +248,7 @@ func TestGrantCoverage_UnionBudgetFailsClosed(t *testing.T) {
 			refused++
 		}
 	}
-	assert.LessOrEqual(t, c.unionLen, maxUnionEntries)
+	assert.LessOrEqual(t, c.work, maxCoverageWork+1)
 	assert.Positive(t, granted)
 	assert.Positive(t, refused, "past the budget the claim is refused")
 }
@@ -257,7 +257,7 @@ func TestGrantCoverage_UnionBudgetFailsClosed(t *testing.T) {
 // probes are bounded per evaluation, and past the bound claims are refused,
 // never granted.
 func TestGrantCoverage_SplitQueriesAreBoundedAndFailClosed(t *testing.T) {
-	const n = 2000 // ~n^2/2 = 2M probes unbounded
+	const n = 2500 // ~n^2/2 = 3.1M probes unbounded
 	var grants []ClaimPathGrant
 	types := make([]string, n)
 	for i := range types {
@@ -273,9 +273,9 @@ func TestGrantCoverage_SplitQueriesAreBoundedAndFailClosed(t *testing.T) {
 			refused++
 		}
 	}
-	assert.LessOrEqual(t, c.probes, maxListProbes)
+	assert.LessOrEqual(t, c.work, maxCoverageWork+1)
 	assert.Positive(t, granted)
-	assert.Positive(t, refused, "past the probe budget the claim is refused")
+	assert.Positive(t, refused, "past the work budget the claim is refused")
 }
 
 // Once a multi-type request built a path's union, later single-type
@@ -293,5 +293,58 @@ func TestGrantCoverage_SingleTypeReusesABuiltUnion(t *testing.T) {
 	for _, typ := range types {
 		require.True(t, c.granted(ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{"a"}, Types: []string{typ}}))
 	}
-	assert.Zero(t, c.probes)
+	// The union is built once; afterwards each request costs its types.
+	before := c.work
+	require.True(t, c.granted(ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{"a"}, Types: []string{types[0]}}))
+	assert.Equal(t, before+1, c.work)
+}
+
+// One query whose claims share a long type list, over many paths, on grants
+// whose union covers it: every lookup is charged, so the work stays
+// bounded and past the budget the claims are refused.
+func TestGrantCoverage_ManyPathsManyTypesAreBounded(t *testing.T) {
+	const n = 3000 // 3000 paths x 3000 types = 9M lookups unbounded
+	types := make([]string, n)
+	for i := range types {
+		types[i] = fmt.Sprintf("urn:example:type:%04d", i)
+	}
+	half1, half2 := types[:n/2], types[n/2:]
+	var grants, requested []ClaimPathGrant
+	for i := 0; i < n; i++ {
+		path := []string{fmt.Sprintf("claim_%d", i)}
+		grants = append(grants,
+			ClaimPathGrant{Format: "dc+sd-jwt", Path: path, Types: half1},
+			ClaimPathGrant{Format: "dc+sd-jwt", Path: path, Types: half2})
+		requested = append(requested, ClaimPathGrant{Format: "dc+sd-jwt", Path: path, Types: types})
+	}
+	c := grantCoverage{grants: grants}
+	refused := 0
+	for _, r := range requested {
+		if !c.granted(r) {
+			refused++
+		}
+	}
+	assert.LessOrEqual(t, c.work, maxCoverageWork+1)
+	assert.Positive(t, refused)
+}
+
+// Format-less grants match every request format; differently formatted
+// queries must not grow the coverage cache without bound.
+func TestGrantCoverage_FormatlessGrantsDoNotGrowTheCacheUnbounded(t *testing.T) {
+	const n = 3000
+	var grants []ClaimPathGrant
+	for i := 0; i < n; i++ {
+		grants = append(grants, ClaimPathGrant{Path: []string{"a"}, Types: []string{fmt.Sprintf("urn:t:%d", i)}})
+	}
+	c := grantCoverage{grants: grants}
+	for i := 0; i < n; i++ {
+		c.granted(ClaimPathGrant{Format: fmt.Sprintf("fmt-%d", i), Path: []string{"a"}, Types: []string{"urn:t:0"}})
+	}
+	refs := 0
+	for _, pc := range c.memo {
+		refs += len(pc.lists)
+	}
+	assert.LessOrEqual(t, c.work, maxCoverageWork+1)
+	assert.Less(t, refs, maxCoverageWork)
+	assert.Less(t, len(c.memo), n, "the budget stops caching")
 }

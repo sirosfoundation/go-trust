@@ -429,25 +429,35 @@ func DetectOverRequestPaths(entitlements *RPEntitlements, requested []ClaimPathG
 // grants matching one format and path are collected once per evaluation,
 // and each credential's type list becomes one membership set shared by all
 // of its paths, so neither many types per request nor many paths per
-// credential multiply the work or the memory.
+// credential multiply the memory.
+//
+// All of it - scanning grants, caching list references, building sets and
+// unions, and every type lookup - is charged to one work budget per
+// evaluation. Once it is spent, every further claim is not granted and
+// nothing more is cached: an over-request, never a widened grant.
 type grantCoverage struct {
 	grants   []ClaimPathGrant
 	memo     map[string]*pathCoverage
 	sets     map[typeListID]map[string]bool
 	combined map[string]map[string]bool // union sets, by the lists they join
-	unionLen int                        // entries materialised in combined
-	probes   int                        // list-set probes made so far
+	byPath   map[string][]int           // grant indices by path, built once
+	work     int                        // units of work charged so far
 }
 
-// maxListProbes bounds the list-set probes of one evaluation. Past it a
-// claim that would need more probing is not granted: an over-request, never
-// a widened grant.
-const maxListProbes = 1 << 20
+// maxCoverageWork bounds the work of one evaluation. Realistic WRPRCs and
+// requests use a tiny fraction of it.
+const maxCoverageWork = 1 << 21
 
-// maxUnionEntries bounds the entries all union sets of one evaluation may
-// hold. Past it a multi-type request on a path with several grant lists is
-// not granted: an over-request, never a widened grant.
-const maxUnionEntries = 1 << 18
+// spend charges n units of work. It reports false, and marks the budget
+// spent for good, once the total would exceed maxCoverageWork.
+func (c *grantCoverage) spend(n int) bool {
+	if c.work > maxCoverageWork || n > maxCoverageWork-c.work {
+		c.work = maxCoverageWork + 1
+		return false
+	}
+	c.work += n
+	return true
+}
 
 // typeListID identifies a Types slice: the grants of one credential share it.
 type typeListID struct {
@@ -471,7 +481,7 @@ func (c *grantCoverage) granted(req ClaimPathGrant) bool {
 		return false
 	}
 	pc := c.coverage(req.Format, req.Path)
-	if !pc.matched {
+	if pc == nil || !pc.matched {
 		return false
 	}
 	// A flat entry names no credential; an untyped grant covers any type.
@@ -483,12 +493,7 @@ func (c *grantCoverage) granted(req ClaimPathGrant) bool {
 	}
 	// A union built for an earlier request answers each type in one lookup.
 	if pc.cover != nil {
-		for _, t := range req.Types {
-			if !pc.cover[t] {
-				return false
-			}
-		}
-		return true
+		return c.allIn(pc.cover, req.Types)
 	}
 	// One requested type: probe each list's shared set; no union is built.
 	if len(req.Types) == 1 || len(pc.lists) == 1 {
@@ -501,10 +506,18 @@ func (c *grantCoverage) granted(req ClaimPathGrant) bool {
 	}
 	cover := c.union(pc)
 	if cover == nil {
-		return false // over the union budget: fail closed
+		return false // budget spent: fail closed
 	}
-	for _, t := range req.Types {
-		if !cover[t] {
+	return c.allIn(cover, req.Types)
+}
+
+// allIn reports whether every type is in the set, charging one unit each.
+func (c *grantCoverage) allIn(set map[string]bool, types []string) bool {
+	if !c.spend(len(types)) {
+		return false
+	}
+	for _, t := range types {
+		if !set[t] {
 			return false
 		}
 	}
@@ -513,11 +526,14 @@ func (c *grantCoverage) granted(req ClaimPathGrant) bool {
 
 func (c *grantCoverage) listsCover(lists [][]string, t string) bool {
 	for _, l := range lists {
-		if c.probes >= maxListProbes {
-			return false // over the probe budget: fail closed
+		if !c.spend(1) {
+			return false
 		}
-		c.probes++
-		if c.set(l)[t] {
+		s := c.set(l)
+		if s == nil {
+			return false
+		}
+		if s[t] {
 			return true
 		}
 	}
@@ -527,8 +543,7 @@ func (c *grantCoverage) listsCover(lists [][]string, t string) bool {
 // union returns the types a path's grants cover, for a request naming
 // several types. One list is its own set; several are joined once per
 // distinct collection of lists and shared by every path with the same
-// grants, so a type is one lookup however many grants name the path. It
-// returns nil once the evaluation's unions would exceed maxUnionEntries.
+// grants. It returns nil once the budget is spent.
 func (c *grantCoverage) union(pc *pathCoverage) map[string]bool {
 	if pc.cover != nil {
 		return pc.cover
@@ -536,6 +551,9 @@ func (c *grantCoverage) union(pc *pathCoverage) map[string]bool {
 	if len(pc.lists) == 1 {
 		pc.cover = c.set(pc.lists[0])
 		return pc.cover
+	}
+	if !c.spend(len(pc.lists)) {
+		return nil
 	}
 	var key strings.Builder
 	for _, l := range pc.lists {
@@ -550,10 +568,9 @@ func (c *grantCoverage) union(pc *pathCoverage) map[string]bool {
 	for _, l := range pc.lists {
 		size += len(l)
 	}
-	if c.unionLen+size > maxUnionEntries {
+	if !c.spend(size) {
 		return nil
 	}
-	c.unionLen += size
 	u := make(map[string]bool, size)
 	for _, l := range pc.lists {
 		for _, t := range l {
@@ -568,11 +585,15 @@ func (c *grantCoverage) union(pc *pathCoverage) map[string]bool {
 	return u
 }
 
-// set returns the membership set of one type list, built once per list.
+// set returns the membership set of one type list, built once per list, or
+// nil once the budget is spent.
 func (c *grantCoverage) set(list []string) map[string]bool {
 	id := typeListID{&list[0], len(list)}
 	if s, ok := c.sets[id]; ok {
 		return s
+	}
+	if !c.spend(len(list)) {
+		return nil
 	}
 	s := make(map[string]bool, len(list))
 	for _, t := range list {
@@ -585,25 +606,35 @@ func (c *grantCoverage) set(list []string) map[string]bool {
 	return s
 }
 
+// coverage returns what the grants for one (format, path) allow, or nil
+// once the budget is spent. Grants are indexed by path once; building one
+// coverage is charged the grants on that path, which bounds the list
+// references it keeps.
 func (c *grantCoverage) coverage(format string, path []string) *pathCoverage {
-	var key strings.Builder
-	key.WriteString(strconv.Itoa(len(format)))
-	key.WriteByte(':')
-	key.WriteString(format)
-	for _, e := range path {
-		key.WriteString(strconv.Itoa(len(e)))
-		key.WriteByte(':')
-		key.WriteString(e)
-	}
-	k := key.String()
+	pk := pathKey(path)
+	k := strconv.Itoa(len(format)) + ":" + format + pk
 	if pc, ok := c.memo[k]; ok {
 		return pc
 	}
+	if c.byPath == nil {
+		if !c.spend(len(c.grants)) {
+			return nil
+		}
+		c.byPath = make(map[string][]int)
+		for i, g := range c.grants {
+			gk := pathKey(g.Path)
+			c.byPath[gk] = append(c.byPath[gk], i)
+		}
+	}
+	candidates := c.byPath[pk]
+	if !c.spend(len(candidates) + 1) {
+		return nil
+	}
 	pc := &pathCoverage{}
 	seen := map[typeListID]bool{}
-	for _, grant := range c.grants {
-		if (grant.Format != "" && format != "" && grant.Format != format) ||
-			!EqualClaimPath(grant.Path, path) {
+	for _, i := range candidates {
+		grant := c.grants[i]
+		if grant.Format != "" && format != "" && grant.Format != format {
 			continue
 		}
 		pc.matched = true
@@ -622,6 +653,17 @@ func (c *grantCoverage) coverage(format string, path []string) *pathCoverage {
 	}
 	c.memo[k] = pc
 	return pc
+}
+
+// pathKey encodes a claim path unambiguously (length-prefixed elements).
+func pathKey(path []string) string {
+	var key strings.Builder
+	for _, e := range path {
+		key.WriteString(strconv.Itoa(len(e)))
+		key.WriteByte(':')
+		key.WriteString(e)
+	}
+	return key.String()
 }
 
 // claimPathNames renders the paths as dotted display names.
