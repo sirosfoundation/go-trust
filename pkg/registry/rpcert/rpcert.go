@@ -436,7 +436,13 @@ type grantCoverage struct {
 	sets     map[typeListID]map[string]bool
 	combined map[string]map[string]bool // union sets, by the lists they join
 	unionLen int                        // entries materialised in combined
+	probes   int                        // list-set probes made so far
 }
+
+// maxListProbes bounds the list-set probes of one evaluation. Past it a
+// claim that would need more probing is not granted: an over-request, never
+// a widened grant.
+const maxListProbes = 1 << 20
 
 // maxUnionEntries bounds the entries all union sets of one evaluation may
 // hold. Past it a multi-type request on a path with several grant lists is
@@ -475,6 +481,15 @@ func (c *grantCoverage) granted(req ClaimPathGrant) bool {
 	if len(req.Types) == 0 {
 		return false
 	}
+	// A union built for an earlier request answers each type in one lookup.
+	if pc.cover != nil {
+		for _, t := range req.Types {
+			if !pc.cover[t] {
+				return false
+			}
+		}
+		return true
+	}
 	// One requested type: probe each list's shared set; no union is built.
 	if len(req.Types) == 1 || len(pc.lists) == 1 {
 		for _, t := range req.Types {
@@ -498,6 +513,10 @@ func (c *grantCoverage) granted(req ClaimPathGrant) bool {
 
 func (c *grantCoverage) listsCover(lists [][]string, t string) bool {
 	for _, l := range lists {
+		if c.probes >= maxListProbes {
+			return false // over the probe budget: fail closed
+		}
+		c.probes++
 		if c.set(l)[t] {
 			return true
 		}

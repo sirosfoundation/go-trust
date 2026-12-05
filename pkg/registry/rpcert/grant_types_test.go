@@ -252,3 +252,46 @@ func TestGrantCoverage_UnionBudgetFailsClosed(t *testing.T) {
 	assert.Positive(t, granted)
 	assert.Positive(t, refused, "past the budget the claim is refused")
 }
+
+// N single-type grants and N separate single-type queries on one path: the
+// probes are bounded per evaluation, and past the bound claims are refused,
+// never granted.
+func TestGrantCoverage_SplitQueriesAreBoundedAndFailClosed(t *testing.T) {
+	const n = 2000 // ~n^2/2 = 2M probes unbounded
+	var grants []ClaimPathGrant
+	types := make([]string, n)
+	for i := range types {
+		types[i] = fmt.Sprintf("urn:example:type:%04d", i)
+		grants = append(grants, ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{"a"}, Types: []string{types[i]}})
+	}
+	c := grantCoverage{grants: grants}
+	granted, refused := 0, 0
+	for _, typ := range types {
+		if c.granted(ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{"a"}, Types: []string{typ}}) {
+			granted++
+		} else {
+			refused++
+		}
+	}
+	assert.LessOrEqual(t, c.probes, maxListProbes)
+	assert.Positive(t, granted)
+	assert.Positive(t, refused, "past the probe budget the claim is refused")
+}
+
+// Once a multi-type request built a path's union, later single-type
+// requests on the path use it and probe nothing.
+func TestGrantCoverage_SingleTypeReusesABuiltUnion(t *testing.T) {
+	const n = 500
+	var grants []ClaimPathGrant
+	types := make([]string, n)
+	for i := range types {
+		types[i] = fmt.Sprintf("urn:example:type:%04d", i)
+		grants = append(grants, ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{"a"}, Types: []string{types[i]}})
+	}
+	c := grantCoverage{grants: grants}
+	require.True(t, c.granted(ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{"a"}, Types: types[:2]}))
+	for _, typ := range types {
+		require.True(t, c.granted(ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{"a"}, Types: []string{typ}}))
+	}
+	assert.Zero(t, c.probes)
+}
