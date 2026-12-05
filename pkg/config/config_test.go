@@ -814,6 +814,22 @@ func TestExampleConfigHasNoUnknownKeys(t *testing.T) {
 	}
 }
 
+// The shipped example must pass the startup validation, not only decode:
+// an operator who copies it has to be able to start the service.
+func TestExampleConfigValidates(t *testing.T) {
+	path, err := filepath.Abs(filepath.Join("..", "..", "example", "config.yaml"))
+	if err != nil {
+		t.Fatalf("resolving example/config.yaml: %v", err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig(example/config.yaml) error = %v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("example/config.yaml fails startup validation: %v", err)
+	}
+}
+
 func TestUnknownKeyString(t *testing.T) {
 	key := UnknownKey{Line: 42, Field: "did_local", Type: "config.RegistriesConfig"}
 	if got, want := key.String(), "did_local (line 42, in config.RegistriesConfig)"; got != want {
