@@ -3,6 +3,7 @@ package rpcert
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -85,4 +86,22 @@ func TestCheckDCQLBounds_Claims(t *testing.T) {
 func TestCheckDCQLBounds_Types(t *testing.T) {
 	require.NoError(t, CheckDCQLBounds(dcqlWith(sdjwtCred(MaxTypesPerCredential, 1))))
 	assert.ErrorContains(t, CheckDCQLBounds(dcqlWith(sdjwtCred(MaxTypesPerCredential+1, 1))), "credential types")
+}
+
+func TestParseWRPRCClaims_FormatBound(t *testing.T) {
+	c := sdjwtCred(1, 1)
+	c["format"] = strings.Repeat("f", MaxFormatLength)
+	_, err := ParseWRPRCClaims(wrprcWithCredentials(t, []map[string]any{c}))
+	require.NoError(t, err, "at the limit")
+	c["format"] = strings.Repeat("f", MaxFormatLength+1)
+	_, err = ParseWRPRCClaims(wrprcWithCredentials(t, []map[string]any{c}))
+	assert.ErrorContains(t, err, "format")
+}
+
+func TestCheckDCQLBounds_Format(t *testing.T) {
+	c := sdjwtCred(1, 1)
+	c["format"] = strings.Repeat("f", MaxFormatLength)
+	require.NoError(t, CheckDCQLBounds(dcqlWith(c)))
+	c["format"] = strings.Repeat("f", MaxFormatLength+1)
+	assert.ErrorContains(t, CheckDCQLBounds(dcqlWith(c)), "format")
 }

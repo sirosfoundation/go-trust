@@ -16,6 +16,9 @@ const (
 	// MaxTypesPerCredential bounds the credential types one credential
 	// query names (vct_values).
 	MaxTypesPerCredential = 256
+	// MaxFormatLength bounds a credential query's format identifier
+	// ("dc+sd-jwt", "mso_mdoc"), which keys per-claim lookups.
+	MaxFormatLength = 64
 )
 
 // checkWRPRCBounds refuses a WRPRC whose credentials exceed the bounds.
@@ -25,6 +28,9 @@ func checkWRPRCBounds(creds []wrprcCredential) error {
 	}
 	claims := 0
 	for i, c := range creds {
+		if len(c.Format) > MaxFormatLength {
+			return fmt.Errorf("wrprc: credentials[%d] format is %d bytes, over the limit of %d", i, len(c.Format), MaxFormatLength)
+		}
 		if n := len(CredentialTypes(c.Format, c.Meta)); n > MaxTypesPerCredential {
 			return fmt.Errorf("wrprc: credentials[%d] names %d credential types, over the limit of %d", i, n, MaxTypesPerCredential)
 		}
@@ -47,6 +53,9 @@ func CheckDCQLBounds(q *DCQLQuery) error {
 	}
 	claims := 0
 	for i, c := range q.Credentials {
+		if len(c.Format) > MaxFormatLength {
+			return fmt.Errorf("DCQL credential query %d has a %d-byte format, over the limit of %d", i, len(c.Format), MaxFormatLength)
+		}
 		if n := len(CredentialTypes(c.Format, c.Meta)); n > MaxTypesPerCredential {
 			return fmt.Errorf("DCQL credential query %d names %d credential types, over the limit of %d", i, n, MaxTypesPerCredential)
 		}
