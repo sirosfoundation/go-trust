@@ -1019,21 +1019,41 @@ func (c *Config) validateMappedActionsHavePolicies() error {
 	// With config_file set, the mappings in force come from that file and the
 	// inline map is usually empty. Checking only the inline map would pass
 	// silently in exactly the case this check exists for.
-	actions := w.Actions
+	// The legacy issuers and verifiers lists map actions too, so check the
+	// mappings the registry resolves, not only the explicit ones.
+	wc := static.WhitelistConfig{Actions: w.Actions, Issuers: w.Issuers, Verifiers: w.Verifiers}
 	if w.ConfigFile != "" {
 		loaded, err := static.LoadWhitelistConfig(w.ConfigFile)
 		if err != nil {
 			return fmt.Errorf("registries.whitelist.config_file %q could not be read to check its action mappings: %w", w.ConfigFile, err)
 		}
-		actions = loaded.Actions
+		wc = loaded
 	}
+	actions := wc.ResolvedActions()
 	if len(actions) == 0 {
 		return nil
 	}
 
+	// ResolvedActions lower-cases explicit actions while policies are looked
+	// up by the exact name, so an explicit action is covered under either
+	// spelling.
+	spelled := map[string][]string{}
+	for action := range wc.Actions {
+		lower := strings.ToLower(action)
+		spelled[lower] = append(spelled[lower], action)
+	}
+	hasPolicy := func(name string) bool {
+		// A null entry (credential-issuer: ~) defines no policy.
+		p, ok := c.Policies.Policies[name]
+		return ok && p != nil
+	}
 	var missing []string
 	for action := range actions {
-		if _, ok := c.Policies.Policies[action]; !ok {
+		covered := hasPolicy(action)
+		for _, raw := range spelled[action] {
+			covered = covered || hasPolicy(raw)
+		}
+		if !covered {
 			missing = append(missing, action)
 		}
 	}

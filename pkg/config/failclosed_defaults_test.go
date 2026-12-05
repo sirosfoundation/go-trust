@@ -96,6 +96,67 @@ func TestValidateNamesEveryMappedActionWithNoPolicy(t *testing.T) {
 	}
 }
 
+// The legacy issuers list routes issuer actions as well; a policy only for
+// credential-verifier leaves them all denied, so startup must say so.
+func TestValidateNamesActionsMappedByLegacyLists(t *testing.T) {
+	c := validBaseConfig()
+	c.Registries.Whitelist = &WhitelistRegistryConfig{
+		Enabled: true,
+		Issuers: []string{"https://issuer.example"},
+	}
+	c.Policies.DefaultPolicy = "default"
+	c.Policies.Policies = map[string]*PolicyConfig{
+		"default":             {Constraints: &PolicyConstraintsConfig{RequireKeyBinding: true}},
+		"credential-verifier": {Constraints: &PolicyConstraintsConfig{RequireKeyBinding: true}},
+	}
+	err := c.Validate()
+	if err == nil {
+		t.Fatal("legacy issuer mappings without policies were accepted under fail-closed")
+	}
+	for _, want := range []string{`"credential-issuer"`, `"issuer"`, `"pid-provider"`, `"issue"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not name %s: %q", want, err)
+		}
+	}
+}
+
+// A null policy entry defines nothing; counting it as a policy lets startup
+// go on to dereference it.
+func TestValidateTreatsANullMappedPolicyAsMissing(t *testing.T) {
+	c := validBaseConfig()
+	c.Registries.Whitelist = &WhitelistRegistryConfig{
+		Enabled: true,
+		Actions: map[string]string{"credential-issuer": "pid-issuers"},
+	}
+	c.Policies.DefaultPolicy = "default"
+	c.Policies.Policies = map[string]*PolicyConfig{
+		"default":           {Constraints: &PolicyConstraintsConfig{RequireKeyBinding: true}},
+		"credential-issuer": nil,
+	}
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), `"credential-issuer"`) {
+		t.Fatalf("a null mapped policy was accepted: %v", err)
+	}
+}
+
+// Policies are looked up by the exact action name; an explicitly mapped
+// mixed-case action with a policy of the same name is covered.
+func TestValidateAcceptsAMixedCaseActionWithItsPolicy(t *testing.T) {
+	c := validBaseConfig()
+	c.Registries.Whitelist = &WhitelistRegistryConfig{
+		Enabled: true,
+		Actions: map[string]string{"Credential-Issuer": "pid-issuers"},
+	}
+	c.Policies.DefaultPolicy = "default"
+	c.Policies.Policies = map[string]*PolicyConfig{
+		"default":           {Constraints: &PolicyConstraintsConfig{RequireKeyBinding: true}},
+		"Credential-Issuer": {Constraints: &PolicyConstraintsConfig{RequireKeyBinding: true}},
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("a mixed-case action with its own policy was refused: %v", err)
+	}
+}
+
 // Opting out of fail-closed is a deliberate choice to use default_policy for
 // unmatched actions, so the startup check must not then refuse to start.
 func TestValidateAllowsMappedActionsWhenFallbackIsChosen(t *testing.T) {

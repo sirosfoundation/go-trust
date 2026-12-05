@@ -365,43 +365,60 @@ func NewWhitelistRegistry(opts ...WhitelistOption) *WhitelistRegistry {
 // It merges the new Lists/Actions format with legacy Issuers/Verifiers/TrustedSubjects.
 func (r *WhitelistRegistry) resolveConfig() {
 	r.resolvedLists = make(map[string][]string)
-	r.resolvedActions = make(map[string]string)
 
 	// Copy explicit lists
 	for name, entries := range r.config.Lists {
 		r.resolvedLists[name] = entries
 	}
 
-	// Copy explicit action mappings
-	for action, listName := range r.config.Actions {
-		r.resolvedActions[strings.ToLower(action)] = listName
-	}
+	r.resolvedActions = r.config.ResolvedActions()
 
-	// Merge legacy issuers into resolved lists and default action mappings
+	// Merge legacy issuers and verifiers into resolved lists; ResolvedActions
+	// maps their default actions.
 	if len(r.config.Issuers) > 0 {
 		r.resolvedLists["issuers"] = appendUnique(r.resolvedLists["issuers"], r.config.Issuers)
-		// Only add default mappings if not already explicitly configured
-		for _, action := range []string{"issuer", "credential-issuer", "pid-provider", "issue"} {
-			if _, exists := r.resolvedActions[action]; !exists {
-				r.resolvedActions[action] = "issuers"
-			}
-		}
 	}
-
-	// Merge legacy verifiers
 	if len(r.config.Verifiers) > 0 {
 		r.resolvedLists["verifiers"] = appendUnique(r.resolvedLists["verifiers"], r.config.Verifiers)
-		for _, action := range []string{"verifier", "credential-verifier", "verify"} {
-			if _, exists := r.resolvedActions[action]; !exists {
-				r.resolvedActions[action] = "verifiers"
-			}
-		}
 	}
 
 	// Merge legacy trusted_subjects
 	if len(r.config.TrustedSubjects) > 0 {
 		r.resolvedLists["trusted_subjects"] = appendUnique(r.resolvedLists["trusted_subjects"], r.config.TrustedSubjects)
 	}
+}
+
+// legacyIssuerActions and legacyVerifierActions are the actions the legacy
+// issuers and verifiers lists answer for when no explicit mapping does.
+var (
+	legacyIssuerActions   = []string{"issuer", "credential-issuer", "pid-provider", "issue"}
+	legacyVerifierActions = []string{"verifier", "credential-verifier", "verify"}
+)
+
+// ResolvedActions returns the action-to-list mappings this configuration
+// puts in force: the explicit actions (lower-cased) and, for actions not
+// mapped explicitly, the defaults of the legacy issuers and verifiers
+// lists. Startup validation uses it to see every action the registry
+// routes, not only the explicit ones.
+func (c WhitelistConfig) ResolvedActions() map[string]string {
+	out := make(map[string]string, len(c.Actions))
+	for action, listName := range c.Actions {
+		out[strings.ToLower(action)] = listName
+	}
+	addDefaults := func(actions []string, list string) {
+		for _, action := range actions {
+			if _, exists := out[action]; !exists {
+				out[action] = list
+			}
+		}
+	}
+	if len(c.Issuers) > 0 {
+		addDefaults(legacyIssuerActions, "issuers")
+	}
+	if len(c.Verifiers) > 0 {
+		addDefaults(legacyVerifierActions, "verifiers")
+	}
+	return out
 }
 
 // appendUnique appends items to a slice, skipping duplicates.
