@@ -244,8 +244,9 @@ func TestPoliciesRouting_UnknownActionRules(t *testing.T) {
 	fx := newGDCFixture(t)
 	const rp = "x509_san_dns:verifier.example.com"
 
-	// fail_closed_on_unknown_action turns every unlisted action into a deny: this
-	// is why the gdc snippet must not set it.
+	// fail_closed_on_unknown_action turns every unlisted action into a deny. It
+	// is the default, which is why the gdc snippet sets it to false explicitly;
+	// here we put it back to show what the default does.
 	mgr := fx.mgr(t, registry.FirstMatch, true)
 	mgr.GetPolicyManager().SetFailClosedOnUnknownAction(true)
 	resp, _ := mgr.Evaluate(context.Background(), gdcReq("mdoc-issuer", "https://issuer.example.com", fx.leafB64))
@@ -266,5 +267,71 @@ func TestPoliciesRouting_UnknownActionRules(t *testing.T) {
 	resp, _ = mgr.Evaluate(context.Background(), gdcReq("some-future-action", rp, fx.leafB64))
 	if !resp.Decision || len(resp.Context.VerifierIDs) != 1 {
 		t.Fatalf("default_policy should have applied to an unlisted action: %+v", resp)
+	}
+}
+
+// A policies section that says nothing about fail_closed_on_unknown_action gets
+// the fail-closed default, through the real config wiring. This is the setting
+// a policy section written today inherits; the assertion fails if the default
+// is ever flipped back.
+func TestPoliciesSectionInheritsFailClosedDefault(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Policies.Policies = map[string]*config.PolicyConfig{
+		"credential-verifier": {Description: "verifier access"},
+	}
+	// FailClosedOnUnknownAction deliberately left unset.
+
+	mgr := registry.NewRegistryManager(registry.FirstMatch, 10*time.Second)
+	configurePoliciesFromConfig(cfg, mgr, logging.SilentLogger())
+
+	pm := mgr.GetPolicyManager()
+	if pm == nil {
+		t.Fatal("policy manager not installed for a config with policies")
+	}
+	if !pm.FailClosedOnUnknownAction() {
+		t.Fatal("a policies section with no explicit setting must fail closed")
+	}
+
+	// An explicit false still reaches the manager.
+	no := false
+	cfg.Policies.FailClosedOnUnknownAction = &no
+	mgr = registry.NewRegistryManager(registry.FirstMatch, 10*time.Second)
+	configurePoliciesFromConfig(cfg, mgr, logging.SilentLogger())
+	if mgr.GetPolicyManager().FailClosedOnUnknownAction() {
+		t.Fatal("an explicit false must restore the fallback")
+	}
+}
+
+// End to end over the shipped snippet: it opts out, so an action no policy
+// covers is still allowed; put the default back and the same request is denied,
+// while a covered action is unaffected either way.
+func TestUncoveredActionDeniedOnceFailClosedApplies(t *testing.T) {
+	fx := newGDCFixture(t)
+	uncovered := gdcReq("credential-issuer", "https://issuer.example.com", fx.leafB64)
+	covered := gdcReq("credential-verifier", "x509_san_dns:verifier.example.com", fx.leafB64)
+
+	mgr := fx.mgr(t, registry.FirstMatch, true)
+	resp, err := mgr.Evaluate(context.Background(), uncovered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Decision {
+		t.Fatal("the shipped snippet opts out of fail-closed, so this must still be allowed")
+	}
+
+	mgr.GetPolicyManager().SetFailClosedOnUnknownAction(true)
+	resp, err = mgr.Evaluate(context.Background(), uncovered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Decision {
+		t.Fatal("an action no policy covers must be denied under fail-closed")
+	}
+	resp, err = mgr.Evaluate(context.Background(), covered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Decision {
+		t.Fatal("an action with a policy must still be allowed under fail-closed")
 	}
 }

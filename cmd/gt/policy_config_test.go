@@ -182,7 +182,8 @@ func assertNoZeroFields(t *testing.T, name string, v reflect.Value) {
 // operator can enable it ahead of rolling out new action policies.
 func TestConfigurePolicies_FailClosedWithoutPolicies(t *testing.T) {
 	cfg := &config.Config{}
-	cfg.Policies.FailClosedOnUnknownAction = true
+	failClosed := true
+	cfg.Policies.FailClosedOnUnknownAction = &failClosed
 	if !policiesConfigured(cfg) {
 		t.Fatal("startup would skip policy configuration for a fail-closed-only config")
 	}

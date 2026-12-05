@@ -1303,7 +1303,11 @@ func compositeOperator(name string) (registry.LogicOperator, bool) {
 // handling: policy entries, or fail-closed on its own (which must take effect
 // even before any policy is defined).
 func policiesConfigured(cfg *config.Config) bool {
-	return cfg != nil && (cfg.Policies.Policies != nil || cfg.Policies.FailClosedOnUnknownAction)
+	// Only an EXPLICIT fail-closed:true turns the policy layer on for a config
+	// that defines no policies. The default must not: a config with no policies
+	// has not opted into action routing, and treating every action as unknown
+	// would deny everything.
+	return cfg != nil && (cfg.Policies.Policies != nil || cfg.Policies.ExplicitlyFailClosed())
 }
 
 // configurePoliciesFromConfig configures trust policies from the loaded config file.
@@ -1415,7 +1419,7 @@ func configurePoliciesFromConfig(cfg *config.Config, registryMgr *registry.Regis
 			logging.F("description", policyCfg.Description))
 	}
 
-	policyMgr.SetFailClosedOnUnknownAction(cfg.Policies.FailClosedOnUnknownAction)
+	policyMgr.SetFailClosedOnUnknownAction(cfg.Policies.FailClosedOnUnknownActionEffective())
 
 	// Set default policy if specified
 	if cfg.Policies.DefaultPolicy != "" {
@@ -1435,8 +1439,10 @@ func configurePoliciesFromConfig(cfg *config.Config, registryMgr *registry.Regis
 
 	// Install the manager even with no policies when fail-closed is on, so an
 	// operator can enable it before defining any policy and have every named
-	// action denied.
-	if policyCount > 0 || cfg.Policies.FailClosedOnUnknownAction {
+	// action denied. Explicit only, for the reason policiesConfigured gives:
+	// the fail-closed default must not make a policy-free config deny
+	// everything.
+	if policyCount > 0 || cfg.Policies.ExplicitlyFailClosed() {
 		registryMgr.SetPolicyManager(policyMgr)
 	}
 	if policyCount > 0 {
