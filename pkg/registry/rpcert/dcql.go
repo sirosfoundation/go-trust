@@ -47,6 +47,32 @@ type ClaimQuery struct {
 	Values interface{} `json:"values,omitempty"`
 }
 
+// CredentialTypes returns the credential types a DCQL credential query's meta
+// names: the vct_values of an SD-JWT VC query and the doctype_value of an
+// mdoc query (OpenID4VP DCQL, Appendix B). Other meta members name no type.
+// Non-string entries are skipped.
+func CredentialTypes(meta map[string]interface{}) []string {
+	var types []string
+	switch v := meta["vct_values"].(type) {
+	case []interface{}:
+		for _, e := range v {
+			if s, ok := e.(string); ok && s != "" {
+				types = append(types, s)
+			}
+		}
+	case []string:
+		for _, s := range v {
+			if s != "" {
+				types = append(types, s)
+			}
+		}
+	}
+	if s, ok := meta["doctype_value"].(string); ok && s != "" {
+		types = append(types, s)
+	}
+	return types
+}
+
 // ExtractRequestedClaimNames returns a flat list of top-level claim names
 // from a DCQL query. For nested paths like ["address", "street_address"],
 // only the top-level name "address" is returned since entitlement checks

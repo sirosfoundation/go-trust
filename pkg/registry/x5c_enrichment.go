@@ -640,10 +640,14 @@ func requestsWholeCredential(req *authzen.EvaluationRequest) bool {
 func claimPathGrantsMetadata(grants []rpcert.ClaimPathGrant) []map[string]interface{} {
 	out := make([]map[string]interface{}, 0, len(grants))
 	for _, grant := range grants {
-		out = append(out, map[string]interface{}{
+		entry := map[string]interface{}{
 			"format": grant.Format,
 			"path":   append([]string(nil), grant.Path...),
-		})
+		}
+		if len(grant.Types) > 0 {
+			entry["types"] = append([]string(nil), grant.Types...)
+		}
+		out = append(out, entry)
 	}
 	return out
 }
@@ -691,7 +695,7 @@ func extractWRPRC(req *authzen.EvaluationRequest) (token string, valid bool, pre
 func requestedClaimGrants(req *authzen.EvaluationRequest) []rpcert.ClaimPathGrant {
 	var requested []rpcert.ClaimPathGrant
 	seen := map[string]bool{}
-	add := func(format string, path []string) {
+	add := func(format string, types, path []string) {
 		if len(path) == 0 {
 			return
 		}
@@ -701,25 +705,28 @@ func requestedClaimGrants(req *authzen.EvaluationRequest) []rpcert.ClaimPathGran
 		// requested-claim count: a quadratic scan would let a hostile
 		// 20,000-claim request force ~200 million comparisons before the
 		// request can be denied.
-		key := claimPathKey(format, path)
+		key := claimPathKey(format, types, path)
 		if seen[key] {
 			return
 		}
 		seen[key] = true
-		requested = append(requested, rpcert.ClaimPathGrant{Format: format, Path: path})
+		requested = append(requested, rpcert.ClaimPathGrant{Format: format, Path: path, Types: types})
 	}
 	if req.Context != nil {
 		for _, name := range extractStringSliceFromContext(req.Context, "requested_attributes") {
 			if name != "" {
-				add("", []string{name})
+				add("", nil, []string{name})
 			}
 		}
 	}
 	for _, raw := range dcqlQueries(req) {
 		if dcql := rpcert.ParseDCQLQuery(raw); dcql != nil {
 			for _, cred := range dcql.Credentials {
+				// The claims are scoped by the credential types the query
+				// names: a grant for one vct does not cover another.
+				types := rpcert.CredentialTypes(cred.Meta)
 				for _, claim := range cred.Claims {
-					add(cred.Format, claim.Path)
+					add(cred.Format, types, claim.Path)
 				}
 			}
 		}
@@ -727,11 +734,12 @@ func requestedClaimGrants(req *authzen.EvaluationRequest) []rpcert.ClaimPathGran
 	return requested
 }
 
-// claimPathKey builds an injective string key for a (format, path) claim
-// grant: every field length-prefixed as <len>:<content>, so no two distinct
-// pairs produce the same key — the parse is deterministic at every step —
-// and deduplication stays linear in the requested-claim count.
-func claimPathKey(format string, path []string) string {
+// claimPathKey builds an injective string key for a (format, types, path)
+// claim grant: every field length-prefixed as <len>:<content>, and the type
+// list preceded by its count, so no two distinct triples produce the same
+// key — the parse is deterministic at every step — and deduplication stays
+// linear in the requested-claim count.
+func claimPathKey(format string, types, path []string) string {
 	var b strings.Builder
 	writeField := func(field string) {
 		b.WriteString(strconv.Itoa(len(field)))
@@ -739,6 +747,10 @@ func claimPathKey(format string, path []string) string {
 		b.WriteString(field)
 	}
 	writeField(format)
+	writeField(strconv.Itoa(len(types)))
+	for _, t := range types {
+		writeField(t)
+	}
 	for _, segment := range path {
 		writeField(segment)
 	}

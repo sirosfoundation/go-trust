@@ -342,6 +342,12 @@ type ClaimPathGrant struct {
 	// Path is the full claim path (e.g. ["given_name"] or
 	// ["org.iso.18013.5.1", "age_over_18"]).
 	Path []string `json:"path"`
+
+	// Types are the credential types the query names in its meta — the
+	// vct_values of an SD-JWT VC query, the doctype_value of an mdoc
+	// query (see CredentialTypes). Empty when the query names none, and
+	// for a flat requested_attributes entry.
+	Types []string `json:"types,omitempty"`
 }
 
 // claimPathGrants extracts the grant paths from the WRPRC's credential
@@ -351,7 +357,7 @@ func claimPathGrants(creds []wrprcCredential) []ClaimPathGrant {
 	for _, cred := range creds {
 		for _, claim := range cred.entries() {
 			if len(claim.Path) > 0 {
-				grants = append(grants, ClaimPathGrant{Format: cred.Format, Path: claim.Path})
+				grants = append(grants, ClaimPathGrant{Format: cred.Format, Path: claim.Path, Types: CredentialTypes(cred.Meta)})
 			}
 		}
 	}
@@ -373,26 +379,28 @@ func EqualClaimPath(a, b []string) bool {
 
 // DetectOverRequestPaths compares the requested claims against the
 // registrar's granted claim paths at their native granularity. A requested
-// claim is allowed only when a grant carries the exact same path — with the
-// credential format matched whenever both sides name one; a format-less
-// representation matches by path alone. Every unmatched requested claim is
-// an over-request. An empty grant set is an authoritative empty grant: every
-// requested claim is an over-request.
+// claim is allowed only when grants carry the exact same path — with the
+// credential format matched whenever both sides name one — and cover every
+// credential type the request names:
+//
+//   - A request entry from a DCQL query (Format set) is scoped by the types
+//     its query names. Each one must be covered by a matching grant: a typed
+//     grant covers its own types, an untyped grant (a WRPRC query without
+//     meta) covers any type. A DCQL entry naming no type matches only an
+//     untyped grant, so a query that leaves its type open cannot use a grant
+//     scoped to one type.
+//   - A flat requested_attributes entry (no Format) names no credential and
+//     matches by path alone.
+//
+// Every unmatched requested claim is an over-request. An empty grant set is
+// an authoritative empty grant: every requested claim is an over-request.
 func DetectOverRequestPaths(entitlements *RPEntitlements, requested []ClaimPathGrant) *OverRequestResult {
 	if entitlements == nil {
 		return &OverRequestResult{Requested: claimPathNames(requested)}
 	}
 	var allowed, over []string
 	for _, req := range requested {
-		granted := false
-		for _, grant := range entitlements.AllowedClaimPaths {
-			if (grant.Format == "" || req.Format == "" || grant.Format == req.Format) &&
-				EqualClaimPath(grant.Path, req.Path) {
-				granted = true
-				break
-			}
-		}
-		if granted {
+		if claimGranted(entitlements.AllowedClaimPaths, req) {
 			allowed = append(allowed, strings.Join(req.Path, "."))
 		} else {
 			over = append(over, strings.Join(req.Path, "."))
@@ -404,6 +412,34 @@ func DetectOverRequestPaths(entitlements *RPEntitlements, requested []ClaimPathG
 		OverRequested: over,
 		IsOverRequest: len(over) > 0,
 	}
+}
+
+// claimGranted reports whether the grants allow one requested claim — see
+// DetectOverRequestPaths for the type rules.
+func claimGranted(grants []ClaimPathGrant, req ClaimPathGrant) bool {
+	covered := make(map[string]bool, len(req.Types))
+	for _, grant := range grants {
+		if (grant.Format != "" && req.Format != "" && grant.Format != req.Format) ||
+			!EqualClaimPath(grant.Path, req.Path) {
+			continue
+		}
+		// A flat entry names no credential; an untyped grant covers any type.
+		if req.Format == "" || len(grant.Types) == 0 {
+			return true
+		}
+		for _, t := range grant.Types {
+			covered[t] = true
+		}
+	}
+	if len(req.Types) == 0 {
+		return false
+	}
+	for _, t := range req.Types {
+		if !covered[t] {
+			return false
+		}
+	}
+	return true
 }
 
 // claimPathNames renders the paths as dotted display names.
