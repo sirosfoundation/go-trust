@@ -514,6 +514,10 @@ var clientSuppliableContextKeys = map[string]bool{
 	// names an intermediary the policy forbids, or grants nothing the request
 	// needs denies; a client cannot loosen anything by supplying one.
 	"wrprc": true,
+	// The registrar dataset's intendedUseIdentifier (TS 119 472-2
+	// verifier_info). Data, and it only narrows: when present it must match
+	// the WRPRC's intended_use_id, or the request is denied.
+	"intended_use_id": true,
 
 	// OpenID Federation request data, consumed by OIDFedRegistry. All four
 	// are data or hints, not policy: none of them decides what the server

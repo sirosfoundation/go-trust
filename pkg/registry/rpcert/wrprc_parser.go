@@ -84,6 +84,7 @@ func ParseWRPRCClaims(payload []byte) (*RPEntitlements, error) {
 		IsPublicBody:      p.PublicBody,
 		SupportURI:        p.SupportURI,
 		ServiceIdentifier: p.ServiceIdentifier,
+		IntendedUseID:     p.IntendedUseID,
 		// Parsing establishes nothing about registration - only a verified
 		// signature and an evaluated chain can. Left for the caller to set.
 		RegistrationStatus: StatusUnknown,
@@ -170,6 +171,10 @@ type wrprcPayload struct {
 	// paired with the WRPAC subject attribute checked by
 	// CheckWRPACWRPRCServiceBinding, which had nothing populating it before.
 	ServiceIdentifier string `json:"service_identifier,omitempty"`
+
+	// intended_use_id is TS 119 475 V1.2.1 Table 9, present only when the
+	// register provides an intended use identifier.
+	IntendedUseID string `json:"intended_use_id,omitempty"`
 
 	Country       string   `json:"country"`
 	Entitlements  []string `json:"entitlements"`
