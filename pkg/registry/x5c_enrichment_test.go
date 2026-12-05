@@ -1920,3 +1920,35 @@ func TestEnrichX5CResponse_WRPRCWithoutIntendedUseCannotConfirmOne(t *testing.T)
 	require.NotNil(t, result.IntendedUseMismatch)
 	assert.Equal(t, "", result.IntendedUseMismatch.WRPRC)
 }
+
+func TestEnrichX5CResponse_IntendedUseWithoutWRPRC(t *testing.T) {
+	// A request that names an intended use but carries no WRPRC has nothing
+	// to confirm it: the same finding as a WRPRC without intended_use_id —
+	// denied in strict mode, reported otherwise. A malformed member denies
+	// on this path too.
+	leaf := wrpacLeaf(t, "LEIXG-FRONTED")
+	eval := func(ctx map[string]interface{}) *X5CEnrichmentResult {
+		return EnrichX5CResponseWithProfiles(&authzen.EvaluationRequest{Context: ctx}, leaf, rpcert.DefaultProfileRegistry(), nil)
+	}
+
+	result := eval(map[string]interface{}{"intended_use_id": "age-check", "strict_entitlement_check": true})
+	assert.False(t, result.Decision)
+	require.NotNil(t, result.FailureReason)
+	assert.Contains(t, result.FailureReason["wrprc"], "carries no intended_use_id")
+
+	result = eval(map[string]interface{}{"intended_use_id": "age-check"})
+	assert.True(t, result.Decision, "%v", result.FailureReason)
+	require.NotNil(t, result.IntendedUseMismatch)
+	assert.Equal(t, IntendedUseMismatch{Requested: "age-check", WRPRC: ""}, *result.IntendedUseMismatch)
+
+	for _, bad := range []interface{}{"", 7, nil} {
+		result = eval(map[string]interface{}{"intended_use_id": bad})
+		assert.False(t, result.Decision, "intended_use_id %#v", bad)
+		assert.Contains(t, result.FailureReason["error"], "intended_use_id member is malformed")
+	}
+
+	// Neither member: the legacy path is untouched.
+	result = eval(map[string]interface{}{"strict_entitlement_check": true})
+	assert.True(t, result.Decision, "%v", result.FailureReason)
+	assert.Nil(t, result.IntendedUseMismatch)
+}

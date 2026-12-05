@@ -84,7 +84,6 @@ func ParseWRPRCClaims(payload []byte) (*RPEntitlements, error) {
 		IsPublicBody:      p.PublicBody,
 		SupportURI:        p.SupportURI,
 		ServiceIdentifier: p.ServiceIdentifier,
-		IntendedUseID:     p.IntendedUseID,
 		// Parsing establishes nothing about registration - only a verified
 		// signature and an evaluated chain can. Left for the caller to set.
 		RegistrationStatus: StatusUnknown,
@@ -126,6 +125,9 @@ func ParseWRPRCClaims(payload []byte) (*RPEntitlements, error) {
 		return nil, err
 	}
 	if err := validateGrantTypes(p.Credentials); err != nil {
+		return nil, err
+	}
+	if ent.IntendedUseID, err = parseIntendedUseID(p.IntendedUseID); err != nil {
 		return nil, err
 	}
 	ent.AllowedAttributes = topLevelClaimNames(p.Credentials)
@@ -174,7 +176,8 @@ type wrprcPayload struct {
 
 	// intended_use_id is TS 119 475 V1.2.1 Table 9, present only when the
 	// register provides an intended use identifier.
-	IntendedUseID string `json:"intended_use_id,omitempty"`
+	// Raw so that a present null or "" is told apart from an absent claim.
+	IntendedUseID json.RawMessage `json:"intended_use_id,omitempty"`
 
 	Country       string   `json:"country"`
 	Entitlements  []string `json:"entitlements"`
@@ -255,6 +258,20 @@ type wrprcCredential struct {
 	Meta   map[string]any `json:"meta,omitempty"`
 	Claim  []wrprcClaim   `json:"claim,omitempty"`
 	Claims []wrprcClaim   `json:"claims,omitempty"`
+}
+
+// parseIntendedUseID reads the optional intended_use_id claim. Absent is
+// valid; a present claim must be a non-empty string. A null or empty value
+// would otherwise read as "no intended use" and skip the binding check.
+func parseIntendedUseID(raw json.RawMessage) (string, error) {
+	if raw == nil {
+		return "", nil
+	}
+	var id string
+	if err := json.Unmarshal(raw, &id); err != nil || id == "" {
+		return "", fmt.Errorf("wrprc: intended_use_id must be a non-empty string")
+	}
+	return id, nil
 }
 
 // grantTypeMembers are the meta members that constrain a grant to

@@ -464,7 +464,10 @@ func TestParseWRPRCClaims_IntendedUseID(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, ent.IntendedUseID)
 
-	// A non-string claim is a malformed WRPRC, not an absent claim.
-	_, err = ParseWRPRCClaims([]byte(`{"sub": "NTRDE-1", "entitlements": ["` + EntitlementServiceProvider + `"], "intended_use_id": 7}`))
-	assert.Error(t, err)
+	// A present claim that is not a non-empty string is a malformed WRPRC,
+	// not an absent claim: null or "" would otherwise skip the binding.
+	for _, bad := range []string{`7`, `null`, `""`, `["age-check"]`, `{}`} {
+		_, err = ParseWRPRCClaims([]byte(`{"sub": "NTRDE-1", "entitlements": ["` + EntitlementServiceProvider + `"], "intended_use_id": ` + bad + `}`))
+		assert.Error(t, err, "intended_use_id %s", bad)
+	}
 }
