@@ -1,6 +1,7 @@
 package rpcert
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -81,4 +82,55 @@ func TestParseWRPRCClaims_GrantsCarryTheCredentialTypes(t *testing.T) {
 	require.Len(t, ent.AllowedClaimPaths, 2)
 	assert.Equal(t, []string{pidVCT}, ent.AllowedClaimPaths[0].Types)
 	assert.Equal(t, []string{"eu.europa.ec.eudi.pid.1"}, ent.AllowedClaimPaths[1].Types)
+}
+
+// A grant with a malformed type constraint would otherwise count as untyped
+// and cover every credential type.
+func TestParseWRPRCClaims_RefusesMalformedGrantTypes(t *testing.T) {
+	for name, cred := range map[string]string{
+		"empty vct_values":         `{"format": "dc+sd-jwt", "meta": {"vct_values": []}, "claim": [{"path": ["given_name"]}]}`,
+		"string vct_values":        `{"format": "dc+sd-jwt", "meta": {"vct_values": "` + pidVCT + `"}, "claim": [{"path": ["given_name"]}]}`,
+		"non-string entry":         `{"format": "dc+sd-jwt", "meta": {"vct_values": [1]}, "claim": [{"path": ["given_name"]}]}`,
+		"empty entry":              `{"format": "dc+sd-jwt", "meta": {"vct_values": [""]}, "claim": [{"path": ["given_name"]}]}`,
+		"empty doctype":            `{"format": "mso_mdoc", "meta": {"doctype_value": ""}, "claim": [{"path": ["ns", "x"]}]}`,
+		"list doctype":             `{"format": "mso_mdoc", "meta": {"doctype_value": ["eu.europa.ec.eudi.pid.1"]}, "claim": [{"path": ["ns", "x"]}]}`,
+		"doctype on an SD-JWT":     `{"format": "dc+sd-jwt", "meta": {"doctype_value": "eu.europa.ec.eudi.pid.1"}, "claim": [{"path": ["given_name"]}]}`,
+		"vct on an mdoc":           `{"format": "mso_mdoc", "meta": {"vct_values": ["` + pidVCT + `"]}, "claim": [{"path": ["ns", "x"]}]}`,
+		"doctype_values (no DCQL)": `{"format": "mso_mdoc", "meta": {"doctype_values": ["eu.europa.ec.eudi.pid.1"]}, "claim": [{"path": ["ns", "x"]}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			payload := []byte(`{"sub": "LEIXG-529900T8BM49AURSDO55",
+				"entitlements": ["https://uri.etsi.org/19475/Entitlement/Service_Provider"],
+				"credentials": [` + cred + `]}`)
+			_, err := ParseWRPRCClaims(payload)
+			assert.Error(t, err)
+		})
+	}
+}
+
+func TestParseWRPRCClaims_GrantWithoutTypeMetaStaysUntyped(t *testing.T) {
+	payload := []byte(`{"sub": "LEIXG-529900T8BM49AURSDO55",
+		"entitlements": ["https://uri.etsi.org/19475/Entitlement/Service_Provider"],
+		"credentials": [{"format": "dc+sd-jwt", "meta": {"other": 1}, "claim": [{"path": ["given_name"]}]}]}`)
+	ent, err := ParseWRPRCClaims(payload)
+	require.NoError(t, err)
+	require.Len(t, ent.AllowedClaimPaths, 1)
+	assert.Empty(t, ent.AllowedClaimPaths[0].Types)
+}
+
+// One grant listing N types and N single-type requests for its claim cost
+// one pass over the grants, not one type set per request (N^2).
+func TestDetectOverRequestPaths_CoverageIsBuiltOncePerClaim(t *testing.T) {
+	const n = 2000
+	types := make([]string, n)
+	requested := make([]ClaimPathGrant, n)
+	for i := range types {
+		types[i] = fmt.Sprintf("urn:example:type:%06d", i)
+		requested[i] = ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{"given_name"}, Types: []string{types[i]}}
+	}
+	ent := &RPEntitlements{AllowedClaimPaths: []ClaimPathGrant{{Format: "dc+sd-jwt", Path: []string{"given_name"}, Types: types}}}
+	var res *OverRequestResult
+	allocs := testing.AllocsPerRun(3, func() { res = DetectOverRequestPaths(ent, requested) })
+	require.False(t, res.IsOverRequest)
+	assert.Less(t, allocs, float64(20*n), "coverage rebuilt per request")
 }

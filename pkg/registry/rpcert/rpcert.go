@@ -8,6 +8,7 @@ package rpcert
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -408,8 +409,9 @@ func DetectOverRequestPaths(entitlements *RPEntitlements, requested []ClaimPathG
 		return &OverRequestResult{Requested: claimPathNames(requested)}
 	}
 	var allowed, over []string
+	cov := grantCoverage{grants: entitlements.AllowedClaimPaths}
 	for _, req := range requested {
-		if claimGranted(entitlements.AllowedClaimPaths, req) {
+		if cov.granted(req) {
 			allowed = append(allowed, strings.Join(req.Path, "."))
 		} else {
 			over = append(over, strings.Join(req.Path, "."))
@@ -423,38 +425,84 @@ func DetectOverRequestPaths(entitlements *RPEntitlements, requested []ClaimPathG
 	}
 }
 
-// claimGranted reports whether the grants allow one requested claim — see
+// grantCoverage answers whether the grants allow a requested claim. The
+// grants matching one format and path are collected once per evaluation,
+// so many requests for the same claim with different types cost one pass
+// over the grants, not one each.
+type grantCoverage struct {
+	grants []ClaimPathGrant
+	memo   map[string]*pathCoverage
+}
+
+// pathCoverage is what the grants for one (format, path) allow.
+type pathCoverage struct {
+	matched bool            // some grant has this path (and a compatible format)
+	anyType bool            // one of them is untyped and so covers any type
+	types   map[string]bool // the types the typed ones cover
+}
+
+// granted reports whether the grants allow one requested claim - see
 // DetectOverRequestPaths for the type rules.
-func claimGranted(grants []ClaimPathGrant, req ClaimPathGrant) bool {
+func (c *grantCoverage) granted(req ClaimPathGrant) bool {
 	if !req.Flat && req.Format == "" {
 		return false
 	}
-	var covered map[string]bool
-	for _, grant := range grants {
-		if (grant.Format != "" && req.Format != "" && grant.Format != req.Format) ||
-			!EqualClaimPath(grant.Path, req.Path) {
-			continue
-		}
-		// A flat entry names no credential; an untyped grant covers any type.
-		if req.Flat || len(grant.Types) == 0 {
-			return true
-		}
-		if covered == nil {
-			covered = make(map[string]bool)
-		}
-		for _, t := range grant.Types {
-			covered[t] = true
-		}
+	pc := c.coverage(req.Format, req.Path)
+	if !pc.matched {
+		return false
+	}
+	// A flat entry names no credential; an untyped grant covers any type.
+	if req.Flat || pc.anyType {
+		return true
 	}
 	if len(req.Types) == 0 {
 		return false
 	}
 	for _, t := range req.Types {
-		if !covered[t] {
+		if !pc.types[t] {
 			return false
 		}
 	}
 	return true
+}
+
+func (c *grantCoverage) coverage(format string, path []string) *pathCoverage {
+	var key strings.Builder
+	key.WriteString(strconv.Itoa(len(format)))
+	key.WriteByte(':')
+	key.WriteString(format)
+	for _, e := range path {
+		key.WriteString(strconv.Itoa(len(e)))
+		key.WriteByte(':')
+		key.WriteString(e)
+	}
+	k := key.String()
+	if pc, ok := c.memo[k]; ok {
+		return pc
+	}
+	pc := &pathCoverage{}
+	for _, grant := range c.grants {
+		if (grant.Format != "" && format != "" && grant.Format != format) ||
+			!EqualClaimPath(grant.Path, path) {
+			continue
+		}
+		pc.matched = true
+		if len(grant.Types) == 0 {
+			pc.anyType = true
+			continue
+		}
+		if pc.types == nil {
+			pc.types = make(map[string]bool)
+		}
+		for _, t := range grant.Types {
+			pc.types[t] = true
+		}
+	}
+	if c.memo == nil {
+		c.memo = make(map[string]*pathCoverage)
+	}
+	c.memo[k] = pc
+	return pc
 }
 
 // claimPathNames renders the paths as dotted display names.
