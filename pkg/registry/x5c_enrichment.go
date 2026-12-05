@@ -52,9 +52,10 @@ type X5CEnrichmentResult struct {
 	// Empty for certificates that do not carry this attribute (e.g. Anna's certs
 	// following strict ETSI TS 119 411-8 v1.1.1 which does not define this OID).
 	//
-	// When non-empty, callers should additionally invoke
+	// Callers binding a WRPRC should additionally invoke
 	// rpcert.CheckWRPACWRPRCServiceBinding(WRPACServiceID, wrprc) after the
-	// organisation-level binding check.
+	// organisation-level binding check; it fails when the WRPRC names a
+	// service and this is empty.
 	WRPACServiceID string
 
 	// WRPRCEntitlements holds the parsed and validated entitlements of the
@@ -281,14 +282,18 @@ func EnrichX5CResponseWithProfilesContext(ctx context.Context, req *authzen.Eval
 			return result
 		}
 		// The service-identifier binding (the Santesson convention,
-		// OIDWRPACServiceIdentifier): when both sides carry one they must
-		// match, or a certificate for service A reuses a WRPRC issued for
-		// service B within the same organization. DIRECT presentations
-		// only: the helper distinguishes services of ONE organization, and
-		// an intermediated presentation legitimately carries the
-		// INTERMEDIARY's service identifier beside the FRONTED RP's.
+		// OIDWRPACServiceIdentifier): a WRPRC that names a service binds
+		// only to a WRPAC carrying the same service identifier, or a
+		// certificate for service A — or one naming no service — reuses a
+		// WRPRC issued for service B within the same organization. The
+		// identifier is read from the leaf itself, not from the matched
+		// profile's identity map, so an unmatched profile cannot skip the
+		// check. DIRECT presentations only: the helper distinguishes
+		// services of ONE organization, and an intermediated presentation
+		// legitimately carries the INTERMEDIARY's service identifier beside
+		// the FRONTED RP's.
 		if ent.ActingIntermediary == "" {
-			if err := rpcert.CheckWRPACWRPRCServiceBinding(result.WRPACServiceID, ent); err != nil {
+			if err := rpcert.CheckWRPACWRPRCServiceBinding(rpcert.WRPACServiceIdentifier(leaf), ent); err != nil {
 				result.Decision = false
 				result.FailureReason = map[string]interface{}{
 					"error": "the presenting WRPAC's service identifier does not bind to the WRPRC",
