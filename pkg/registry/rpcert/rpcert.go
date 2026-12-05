@@ -435,7 +435,13 @@ type grantCoverage struct {
 	memo     map[string]*pathCoverage
 	sets     map[typeListID]map[string]bool
 	combined map[string]map[string]bool // union sets, by the lists they join
+	unionLen int                        // entries materialised in combined
 }
+
+// maxUnionEntries bounds the entries all union sets of one evaluation may
+// hold. Past it a multi-type request on a path with several grant lists is
+// not granted: an over-request, never a widened grant.
+const maxUnionEntries = 1 << 18
 
 // typeListID identifies a Types slice: the grants of one credential share it.
 type typeListID struct {
@@ -469,7 +475,19 @@ func (c *grantCoverage) granted(req ClaimPathGrant) bool {
 	if len(req.Types) == 0 {
 		return false
 	}
+	// One requested type: probe each list's shared set; no union is built.
+	if len(req.Types) == 1 || len(pc.lists) == 1 {
+		for _, t := range req.Types {
+			if !c.listsCover(pc.lists, t) {
+				return false
+			}
+		}
+		return true
+	}
 	cover := c.union(pc)
+	if cover == nil {
+		return false // over the union budget: fail closed
+	}
 	for _, t := range req.Types {
 		if !cover[t] {
 			return false
@@ -478,10 +496,20 @@ func (c *grantCoverage) granted(req ClaimPathGrant) bool {
 	return true
 }
 
-// union returns the types a path's grants cover. One list is its own set;
-// several are joined once per distinct collection of lists and shared by
-// every path with the same grants, so a type is one lookup however many
-// grants name the path.
+func (c *grantCoverage) listsCover(lists [][]string, t string) bool {
+	for _, l := range lists {
+		if c.set(l)[t] {
+			return true
+		}
+	}
+	return false
+}
+
+// union returns the types a path's grants cover, for a request naming
+// several types. One list is its own set; several are joined once per
+// distinct collection of lists and shared by every path with the same
+// grants, so a type is one lookup however many grants name the path. It
+// returns nil once the evaluation's unions would exceed maxUnionEntries.
 func (c *grantCoverage) union(pc *pathCoverage) map[string]bool {
 	if pc.cover != nil {
 		return pc.cover
@@ -499,7 +527,15 @@ func (c *grantCoverage) union(pc *pathCoverage) map[string]bool {
 		pc.cover = u
 		return u
 	}
-	u := make(map[string]bool)
+	size := 0
+	for _, l := range pc.lists {
+		size += len(l)
+	}
+	if c.unionLen+size > maxUnionEntries {
+		return nil
+	}
+	c.unionLen += size
+	u := make(map[string]bool, size)
 	for _, l := range pc.lists {
 		for _, t := range l {
 			u[t] = true

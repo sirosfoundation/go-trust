@@ -198,3 +198,57 @@ func TestGrantCoverage_UnionIsBuiltOnceAndShared(t *testing.T) {
 	}
 	assert.False(t, c.granted(ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{"a"}, Types: []string{"urn:other"}}))
 }
+
+// Overlapping grants: 1,000 types on 1,000 paths plus a distinct single-type
+// grant per path. Requests naming one type build no union, so memory stays
+// linear in the WRPRC.
+func TestDetectOverRequestPaths_OverlappingGrantsSingleTypeBuildNoUnions(t *testing.T) {
+	const n = 1000
+	shared := make([]string, n)
+	for i := range shared {
+		shared[i] = fmt.Sprintf("urn:example:type:%04d", i)
+	}
+	var grants, requested []ClaimPathGrant
+	for i := 0; i < n; i++ {
+		path := []string{fmt.Sprintf("claim_%d", i)}
+		grants = append(grants,
+			ClaimPathGrant{Format: "dc+sd-jwt", Path: path, Types: shared},
+			ClaimPathGrant{Format: "dc+sd-jwt", Path: path, Types: []string{fmt.Sprintf("urn:extra:%d", i)}})
+		requested = append(requested, ClaimPathGrant{Format: "dc+sd-jwt", Path: path, Types: []string{shared[0]}})
+	}
+	c := grantCoverage{grants: grants}
+	for _, r := range requested {
+		require.True(t, c.granted(r))
+	}
+	assert.Empty(t, c.combined, "single-type requests must not build unions")
+}
+
+// Multi-type requests on such paths build unions only up to the budget;
+// past it the claim is not granted (fail closed), never widened.
+func TestGrantCoverage_UnionBudgetFailsClosed(t *testing.T) {
+	const n = 1000
+	shared := make([]string, n)
+	for i := range shared {
+		shared[i] = fmt.Sprintf("urn:example:type:%04d", i)
+	}
+	var grants []ClaimPathGrant
+	for i := 0; i < n; i++ {
+		path := []string{fmt.Sprintf("claim_%d", i)}
+		grants = append(grants,
+			ClaimPathGrant{Format: "dc+sd-jwt", Path: path, Types: shared},
+			ClaimPathGrant{Format: "dc+sd-jwt", Path: path, Types: []string{fmt.Sprintf("urn:extra:%d", i)}})
+	}
+	c := grantCoverage{grants: grants}
+	granted, refused := 0, 0
+	for i := 0; i < n; i++ {
+		req := ClaimPathGrant{Format: "dc+sd-jwt", Path: []string{fmt.Sprintf("claim_%d", i)}, Types: []string{shared[0], fmt.Sprintf("urn:extra:%d", i)}}
+		if c.granted(req) {
+			granted++
+		} else {
+			refused++
+		}
+	}
+	assert.LessOrEqual(t, c.unionLen, maxUnionEntries)
+	assert.Positive(t, granted)
+	assert.Positive(t, refused, "past the budget the claim is refused")
+}
