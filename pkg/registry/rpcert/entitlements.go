@@ -276,14 +276,22 @@ func CheckWRPACWRPRCBinding(wrpacOrgID string, wrprc *RPEntitlements) error {
 }
 
 // ServiceBindingError is returned when WRPAC and WRPRC service identifiers do
-// not match. A nil WRPACServiceID or a WRPRC without service_identifier are
-// both treated as "absent" and cause no error — see CheckWRPACWRPRCServiceBinding.
+// not match, including when the WRPRC names a service and the WRPAC carries
+// none (WRPACServiceID is then empty) — see CheckWRPACWRPRCServiceBinding.
 type ServiceBindingError struct {
 	WRPACServiceID string
 	WRPRCServiceID string
 }
 
 func (e *ServiceBindingError) Error() string {
+	if e.WRPACServiceID == "" {
+		return fmt.Sprintf(
+			"the WRPRC is bound to service_identifier %q but the WRPAC carries none"+
+				" — service-level binding check failed (Stefan Santesson convention,"+
+				" OID 0.4.0.19475.99.1 pending ETSI standardisation)",
+			e.WRPRCServiceID,
+		)
+	}
 	return fmt.Sprintf(
 		"WRPAC service_identifier %q does not match WRPRC service_identifier %q"+
 			" — service-level binding check failed (Stefan Santesson convention,"+
@@ -301,11 +309,13 @@ func (e *ServiceBindingError) Error() string {
 // multiple WRPAC/WRPRC pairs issued to the same organisation for different
 // services (e.g. a sign-in service and a payment service).
 //
-// The check is OPTIONAL and only enforced when BOTH sides carry the value:
-//   - wrpacServiceID is the value from X5CEnrichmentResult.WRPACServiceID.
-//     If empty (strict ETSI cert without the attribute), the check is skipped.
+// The WRPRC decides whether the check applies:
 //   - wrprc.ServiceIdentifier is the WRPRC JWT "service_identifier" claim.
 //     If empty (WRPRC issued before this convention), the check is skipped.
+//   - When the WRPRC names a service, wrpacServiceID (the WRPAC's Subject
+//     attribute, see WRPACServiceIdentifier) must equal it. A WRPAC without
+//     the attribute fails the check: a WRPRC bound to one service must not
+//     bind to every WRPAC of the same organisation that names no service.
 //
 // Callers MUST still call CheckWRPACWRPRCBinding for organisation-level binding
 // before calling this function — the two checks are complementary, not alternatives.
@@ -318,8 +328,8 @@ func (e *ServiceBindingError) Error() string {
 // claim name, update OIDWRPACServiceIdentifier (wrpac.go) and the JSON tag
 // on RPEntitlements.ServiceIdentifier to match.
 func CheckWRPACWRPRCServiceBinding(wrpacServiceID string, wrprc *RPEntitlements) error {
-	if wrpacServiceID == "" || wrprc == nil || wrprc.ServiceIdentifier == "" {
-		// One or both sides absent — check is not applicable.
+	if wrprc == nil || wrprc.ServiceIdentifier == "" {
+		// The WRPRC names no service — the check is not applicable.
 		return nil
 	}
 	if wrpacServiceID != wrprc.ServiceIdentifier {

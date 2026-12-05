@@ -262,9 +262,16 @@ func TestCheckWRPACWRPRCServiceBinding_Mismatch(t *testing.T) {
 }
 
 func TestCheckWRPACWRPRCServiceBinding_WRPACAbsent(t *testing.T) {
-	// WRPAC has no service_identifier (strict ETSI cert, Anna's case) — skip check.
+	// The WRPRC is bound to a service and the WRPAC names none: a WRPAC of
+	// the same organisation without the attribute must not take over a
+	// service-bound WRPRC, so the check fails closed.
 	ent := &RPEntitlements{ServiceIdentifier: "https://pts.se/service/registry"}
-	assert.NoError(t, CheckWRPACWRPRCServiceBinding("", ent))
+	err := CheckWRPACWRPRCServiceBinding("", ent)
+	require.Error(t, err)
+	var sbe *ServiceBindingError
+	require.ErrorAs(t, err, &sbe)
+	assert.Empty(t, sbe.WRPACServiceID)
+	assert.Contains(t, err.Error(), "the WRPAC carries none")
 }
 
 func TestCheckWRPACWRPRCServiceBinding_WRPRCAbsent(t *testing.T) {
