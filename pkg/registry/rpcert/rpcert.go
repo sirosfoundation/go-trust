@@ -427,18 +427,27 @@ func DetectOverRequestPaths(entitlements *RPEntitlements, requested []ClaimPathG
 
 // grantCoverage answers whether the grants allow a requested claim. The
 // grants matching one format and path are collected once per evaluation,
-// so many requests for the same claim with different types cost one pass
-// over the grants, not one each.
+// and each credential's type list becomes one membership set shared by all
+// of its paths, so neither many types per request nor many paths per
+// credential multiply the work or the memory.
 type grantCoverage struct {
 	grants []ClaimPathGrant
 	memo   map[string]*pathCoverage
+	sets   map[typeListID]map[string]bool
 }
 
-// pathCoverage is what the grants for one (format, path) allow.
+// typeListID identifies a Types slice: the grants of one credential share it.
+type typeListID struct {
+	first *string
+	n     int
+}
+
+// pathCoverage is what the grants for one (format, path) allow. It keeps
+// the type lists by reference; their sets are built on first typed use.
 type pathCoverage struct {
-	matched bool            // some grant has this path (and a compatible format)
-	anyType bool            // one of them is untyped and so covers any type
-	types   map[string]bool // the types the typed ones cover
+	matched bool       // some grant has this path (and a compatible format)
+	anyType bool       // one of them is untyped and so covers any type
+	lists   [][]string // the type lists of the typed ones
 }
 
 // granted reports whether the grants allow one requested claim - see
@@ -459,11 +468,37 @@ func (c *grantCoverage) granted(req ClaimPathGrant) bool {
 		return false
 	}
 	for _, t := range req.Types {
-		if !pc.types[t] {
+		if !c.listsCover(pc.lists, t) {
 			return false
 		}
 	}
 	return true
+}
+
+func (c *grantCoverage) listsCover(lists [][]string, t string) bool {
+	for _, l := range lists {
+		if c.set(l)[t] {
+			return true
+		}
+	}
+	return false
+}
+
+// set returns the membership set of one type list, built once per list.
+func (c *grantCoverage) set(list []string) map[string]bool {
+	id := typeListID{&list[0], len(list)}
+	if s, ok := c.sets[id]; ok {
+		return s
+	}
+	s := make(map[string]bool, len(list))
+	for _, t := range list {
+		s[t] = true
+	}
+	if c.sets == nil {
+		c.sets = make(map[typeListID]map[string]bool)
+	}
+	c.sets[id] = s
+	return s
 }
 
 func (c *grantCoverage) coverage(format string, path []string) *pathCoverage {
@@ -481,6 +516,7 @@ func (c *grantCoverage) coverage(format string, path []string) *pathCoverage {
 		return pc
 	}
 	pc := &pathCoverage{}
+	seen := map[typeListID]bool{}
 	for _, grant := range c.grants {
 		if (grant.Format != "" && format != "" && grant.Format != format) ||
 			!EqualClaimPath(grant.Path, path) {
@@ -491,11 +527,10 @@ func (c *grantCoverage) coverage(format string, path []string) *pathCoverage {
 			pc.anyType = true
 			continue
 		}
-		if pc.types == nil {
-			pc.types = make(map[string]bool)
-		}
-		for _, t := range grant.Types {
-			pc.types[t] = true
+		id := typeListID{&grant.Types[0], len(grant.Types)}
+		if !seen[id] {
+			seen[id] = true
+			pc.lists = append(pc.lists, grant.Types)
 		}
 	}
 	if c.memo == nil {

@@ -2,6 +2,7 @@ package rpcert
 
 import (
 	"fmt"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -133,4 +134,42 @@ func TestDetectOverRequestPaths_CoverageIsBuiltOncePerClaim(t *testing.T) {
 	allocs := testing.AllocsPerRun(3, func() { res = DetectOverRequestPaths(ent, requested) })
 	require.False(t, res.IsOverRequest)
 	assert.Less(t, allocs, float64(20*n), "coverage rebuilt per request")
+}
+
+// Many paths of one credential share its type list: requesting each under
+// one type must not copy the list once per path (claims x types memory).
+func TestDetectOverRequestPaths_PathsShareTheirCredentialsTypeSet(t *testing.T) {
+	const n = 2000
+	types := make([]string, n)
+	for i := range types {
+		types[i] = fmt.Sprintf("urn:example:type:%06d", i)
+	}
+	grants := make([]ClaimPathGrant, n)
+	requested := make([]ClaimPathGrant, n)
+	for i := range grants {
+		path := []string{fmt.Sprintf("claim_%d", i)}
+		grants[i] = ClaimPathGrant{Format: "dc+sd-jwt", Path: path, Types: types}
+		requested[i] = ClaimPathGrant{Format: "dc+sd-jwt", Path: path, Types: []string{types[0]}}
+	}
+	ent := &RPEntitlements{AllowedClaimPaths: grants}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	res := DetectOverRequestPaths(ent, requested)
+	runtime.ReadMemStats(&after)
+	require.False(t, res.IsOverRequest)
+	// One 2000-entry set plus per-path bookkeeping is well under 32 MiB; a
+	// set per path would be hundreds.
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(32<<20))
+}
+
+func TestDetectOverRequestPaths_TypesFromSeveralCredentialsCombine(t *testing.T) {
+	ent := &RPEntitlements{AllowedClaimPaths: []ClaimPathGrant{
+		{Format: "dc+sd-jwt", Path: []string{"given_name"}, Types: []string{"urn:a"}},
+		{Format: "dc+sd-jwt", Path: []string{"given_name"}, Types: []string{"urn:b"}},
+	}}
+	ok := DetectOverRequestPaths(ent, []ClaimPathGrant{{Format: "dc+sd-jwt", Path: []string{"given_name"}, Types: []string{"urn:a", "urn:b"}}})
+	assert.False(t, ok.IsOverRequest, "each type covered by one of the grants")
+	over := DetectOverRequestPaths(ent, []ClaimPathGrant{{Format: "dc+sd-jwt", Path: []string{"given_name"}, Types: []string{"urn:a", "urn:c"}}})
+	assert.True(t, over.IsOverRequest)
 }
