@@ -12,6 +12,7 @@
 
 ### Fixed
 - JWK matching now correctly rejects two JWKs that both lack key material (e.g., `{"kty":"EC","crv":"P-256"}`). Previously these would incorrectly match, creating a security risk by treating incomplete key specifications as equivalent. (#287)
+- Converting an ECDSA public key that has a curve but no point to a JWK now returns an error instead of panicking (go-cryptoutil v0.9.0). (#287)
 
 ### Changed
 - JWK matching, thumbprint generation, and fingerprinting now use shared helpers from go-cryptoutil v0.9.0, consolidating cryptographic operations and ensuring consistent behavior across components. (#287)
