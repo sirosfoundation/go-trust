@@ -21,16 +21,14 @@ package didjwks
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 
+	cryptoutil "github.com/sirosfoundation/go-cryptoutil"
 	"github.com/sirosfoundation/go-trust/pkg/authzen"
 	"github.com/sirosfoundation/go-trust/pkg/registry"
 	"github.com/sirosfoundation/go-trust/pkg/resilience"
@@ -542,77 +540,10 @@ func matchKey(req *authzen.EvaluationRequest, doc *DIDDocument, fragment string)
 
 // --- JWK Thumbprint (RFC 7638) ---
 
-// jwkThumbprint computes the RFC 7638 JWK Thumbprint (SHA-256) for a JWK.
-// The thumbprint is computed from the canonical JWK representation with only
-// the required members for the key type, sorted lexicographically.
+// jwkThumbprint computes the RFC 7638 JWK Thumbprint (SHA-256) for a JWK,
+// base64url-encoded. It covers EC, RSA, OKP, oct and AKP (RFC 9964) keys.
 func jwkThumbprint(jwk map[string]interface{}) (string, error) {
-	kty, ok := jwk["kty"].(string)
-	if !ok {
-		return "", fmt.Errorf("missing kty")
-	}
-
-	// Build the canonical representation with only required members per RFC 7638
-	var requiredKeys []string
-	switch kty {
-	case "EC":
-		requiredKeys = []string{"crv", "kty", "x", "y"}
-	case "RSA":
-		requiredKeys = []string{"e", "kty", "n"}
-	case "OKP":
-		requiredKeys = []string{"crv", "kty", "x"}
-	case "oct":
-		requiredKeys = []string{"k", "kty"}
-	default:
-		return "", fmt.Errorf("unsupported key type: %s", kty)
-	}
-
-	// Sort is already lexicographic since we define them in order above,
-	// but sort explicitly for correctness
-	sort.Strings(requiredKeys)
-
-	// Build canonical JSON object with only required members
-	canonical := make(map[string]interface{}, len(requiredKeys))
-	for _, key := range requiredKeys {
-		val, exists := jwk[key]
-		if !exists {
-			return "", fmt.Errorf("missing required member %q for key type %s", key, kty)
-		}
-		canonical[key] = val
-	}
-
-	// Marshal with sorted keys
-	jsonBytes, err := marshalSorted(canonical, requiredKeys)
-	if err != nil {
-		return "", fmt.Errorf("encoding canonical JWK: %w", err)
-	}
-
-	hash := sha256.Sum256(jsonBytes)
-	return base64.RawURLEncoding.EncodeToString(hash[:]), nil
-}
-
-// marshalSorted produces JSON with keys in the specified order.
-// RFC 7638 requires lexicographic ordering of members.
-func marshalSorted(obj map[string]interface{}, sortedKeys []string) ([]byte, error) {
-	var buf []byte
-	buf = append(buf, '{')
-	for i, key := range sortedKeys {
-		if i > 0 {
-			buf = append(buf, ',')
-		}
-		keyJSON, err := json.Marshal(key)
-		if err != nil {
-			return nil, err
-		}
-		valJSON, err := json.Marshal(obj[key])
-		if err != nil {
-			return nil, err
-		}
-		buf = append(buf, keyJSON...)
-		buf = append(buf, ':')
-		buf = append(buf, valJSON...)
-	}
-	buf = append(buf, '}')
-	return buf, nil
+	return cryptoutil.JWKThumbprint(jwk)
 }
 
 // --- Response Helpers ---

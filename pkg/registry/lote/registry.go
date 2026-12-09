@@ -1322,48 +1322,19 @@ func hashServiceDigitalIdentity(sdi etsi119602.ServiceDigitalIdentity, ext *cryp
 	return hashes
 }
 
-// hashJWKPublicKey hashes just the public key material of a JWK for
-// deterministic comparison.
+// hashJWKPublicKey hashes the public key material of a JWK, the RFC 7638
+// thumbprint input, so the same key hashes the same with any kid or other
+// members. It covers EC, RSA, OKP (Ed25519, Ed448) and AKP (ML-DSA) and
+// returns "" for a JWK it cannot hash.
 func hashJWKPublicKey(jwk map[string]interface{}) string {
-	kty, ok := jwk["kty"].(string)
-	if !ok {
+	if kty, _ := jwk["kty"].(string); kty == "oct" {
 		return ""
 	}
-
-	var parts []string
-	parts = append(parts, "kty="+kty)
-
-	switch kty {
-	case "EC":
-		if crv, ok := jwk["crv"].(string); ok {
-			parts = append(parts, "crv="+crv)
-		}
-		if x, ok := jwk["x"].(string); ok {
-			parts = append(parts, "x="+x)
-		}
-		if y, ok := jwk["y"].(string); ok {
-			parts = append(parts, "y="+y)
-		}
-	case "RSA":
-		if n, ok := jwk["n"].(string); ok {
-			parts = append(parts, "n="+n)
-		}
-		if e, ok := jwk["e"].(string); ok {
-			parts = append(parts, "e="+e)
-		}
-	case "OKP":
-		if crv, ok := jwk["crv"].(string); ok {
-			parts = append(parts, "crv="+crv)
-		}
-		if x, ok := jwk["x"].(string); ok {
-			parts = append(parts, "x="+x)
-		}
-	default:
+	in, err := cryptoutil.JWKThumbprintInput(jwk)
+	if err != nil {
 		return ""
 	}
-
-	canonical := strings.Join(parts, "|")
-	h := sha256.Sum256([]byte(canonical))
+	h := sha256.Sum256(in)
 	return fmt.Sprintf("%x", h)
 }
 

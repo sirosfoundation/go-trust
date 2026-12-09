@@ -16,6 +16,8 @@ import (
 	"sort"
 
 	"github.com/sirosfoundation/g119612/pkg/utils/x509util"
+	cryptoutil "github.com/sirosfoundation/go-cryptoutil"
+	"github.com/sirosfoundation/go-cryptoutil/ed448"
 )
 
 // KeyFingerprint computes a SHA-256 fingerprint of a public key.
@@ -45,69 +47,11 @@ func sortedJWK(jwk map[string]string) map[string]string {
 }
 
 // PublicKeyToCanonicalJWK converts a crypto.PublicKey to a canonical JWK representation.
-// Only includes the required public key parameters (kty, crv, x, y, n, e) for fingerprinting.
+// Only includes the members the RFC 7638 thumbprint covers, for fingerprinting.
+// Supports ECDSA (P-256, P-384, P-521), RSA, Ed25519, Ed448
+// (ed448.PublicKey) and ML-DSA (*mldsa.PublicKey, as an AKP JWK).
 func PublicKeyToCanonicalJWK(pubKey crypto.PublicKey) (map[string]string, error) {
-	switch key := pubKey.(type) {
-	case *ecdsa.PublicKey:
-		curveName := key.Curve.Params().Name
-		// Convert curve names to JWK format
-		var crv string
-		switch curveName {
-		case "P-256":
-			crv = "P-256"
-		case "P-384":
-			crv = "P-384"
-		case "P-521":
-			crv = "P-521"
-		default:
-			return nil, fmt.Errorf("unsupported EC curve: %s", curveName)
-		}
-
-		byteLen := (key.Curve.Params().BitSize + 7) / 8
-
-		// Use ECDH().Bytes() to get the uncompressed point (Go 1.20+).
-		// This avoids deprecated direct access to key.X and key.Y fields.
-		// The returned bytes are in uncompressed format: 0x04 || X || Y
-		ecdhKey, err := key.ECDH()
-		if err != nil {
-			return nil, fmt.Errorf("failed to convert ECDSA key to ECDH: %w", err)
-		}
-		marshaled := ecdhKey.Bytes()
-		if len(marshaled) != 1+2*byteLen {
-			return nil, fmt.Errorf("unexpected marshaled key length: got %d, want %d", len(marshaled), 1+2*byteLen)
-		}
-		// Skip the 0x04 prefix and split into X and Y
-		xPadded := marshaled[1 : 1+byteLen]
-		yPadded := marshaled[1+byteLen:]
-
-		return map[string]string{
-			"kty": "EC",
-			"crv": crv,
-			"x":   base64.RawURLEncoding.EncodeToString(xPadded),
-			"y":   base64.RawURLEncoding.EncodeToString(yPadded),
-		}, nil
-
-	case *rsa.PublicKey:
-		// RSA public key: n (modulus) and e (exponent)
-		nBytes := key.N.Bytes()
-		eBytes := big.NewInt(int64(key.E)).Bytes()
-
-		return map[string]string{
-			"kty": "RSA",
-			"n":   base64.RawURLEncoding.EncodeToString(nBytes),
-			"e":   base64.RawURLEncoding.EncodeToString(eBytes),
-		}, nil
-
-	case ed25519.PublicKey:
-		return map[string]string{
-			"kty": "OKP",
-			"crv": "Ed25519",
-			"x":   base64.RawURLEncoding.EncodeToString(key),
-		}, nil
-
-	default:
-		return nil, fmt.Errorf("unsupported key type: %T", pubKey)
-	}
+	return cryptoutil.PublicKeyToJWK(pubKey)
 }
 
 // ExtractPublicKeyFromRequest extracts the public key from an AuthZEN evaluation request.
@@ -153,7 +97,16 @@ func ParseJWKPublicKey(jwk map[string]interface{}) (crypto.PublicKey, error) {
 	case "RSA":
 		return parseRSAPublicKey(jwk)
 	case "OKP":
+		switch crv, _ := jwk["crv"].(string); crv {
+		case "Ed25519":
+		case "Ed448":
+			return ed448.ParseJWK(jwk)
+		default:
+			return cryptoutil.ParsePublicKeyJWK(jwk)
+		}
 		return parseOKPPublicKey(jwk)
+	case "AKP":
+		return cryptoutil.ParsePublicKeyJWK(jwk)
 	default:
 		return nil, fmt.Errorf("unsupported key type: %s", kty)
 	}

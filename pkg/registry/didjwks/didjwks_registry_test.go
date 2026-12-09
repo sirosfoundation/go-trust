@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -730,5 +731,25 @@ func TestEvaluateRSAKeyMatch(t *testing.T) {
 	}
 	if !resp.Decision {
 		t.Fatalf("expected decision=true for RSA key match, got false (reason: %v)", resp.Context.Reason)
+	}
+}
+
+func TestJWKThumbprint_AKPMatchesRFC9964(t *testing.T) {
+	data, err := os.ReadFile("../testdata/rfc9964_akp.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectors []map[string]interface{}
+	if err := json.Unmarshal(data, &vectors); err != nil || len(vectors) != 3 {
+		t.Fatalf("vectors: %v (%d)", err, len(vectors))
+	}
+	for _, jwk := range vectors {
+		tp, err := jwkThumbprint(jwk)
+		if err != nil {
+			t.Fatalf("%s: %v", jwk["alg"], err)
+		}
+		if tp != jwk["kid"] {
+			t.Errorf("%s: thumbprint %s, want %s", jwk["alg"], tp, jwk["kid"])
+		}
 	}
 }

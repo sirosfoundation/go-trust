@@ -2,24 +2,13 @@
 // This file contains shared JWK utility functions used across registries.
 package registry
 
-// JWKsMatch compares two JWK maps for public key material equality.
-// It supports OKP (Ed25519, X25519), EC (P-256, P-384, P-521), and RSA key types.
-// Only the public key components are compared; private key fields are ignored.
-func JWKsMatch(jwk1, jwk2 map[string]interface{}) bool {
-	kty1, ok1 := jwk1["kty"].(string)
-	kty2, ok2 := jwk2["kty"].(string)
-	if !ok1 || !ok2 || kty1 != kty2 {
-		return false
-	}
+import cryptoutil "github.com/sirosfoundation/go-cryptoutil"
 
-	switch kty1 {
-	case "OKP":
-		return jwk1["crv"] == jwk2["crv"] && jwk1["x"] == jwk2["x"]
-	case "EC":
-		return jwk1["crv"] == jwk2["crv"] && jwk1["x"] == jwk2["x"] && jwk1["y"] == jwk2["y"]
-	case "RSA":
-		return jwk1["n"] == jwk2["n"] && jwk1["e"] == jwk2["e"]
-	default:
-		return false
-	}
+// JWKsMatch reports whether two JWKs hold the same public key. It supports
+// EC, RSA, OKP (Ed25519, Ed448, X25519, X448) and AKP (ML-DSA, RFC 9964) and
+// compares the members the RFC 7638 thumbprint covers; other members (kid,
+// use, private parts) are ignored. A JWK that lacks one of those members
+// matches nothing.
+func JWKsMatch(jwk1, jwk2 map[string]interface{}) bool {
+	return cryptoutil.JWKsMatch(jwk1, jwk2)
 }

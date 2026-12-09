@@ -13,9 +13,7 @@ package oidfed
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/rsa"
+	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -1018,23 +1016,12 @@ func jwkKeyToMap(key interface{}) (map[string]interface{}, error) {
 	return m, nil
 }
 
-// publicKeysEqual compares two public keys for equality.
+// publicKeysEqual compares two public keys for equality. Every standard
+// library key type (RSA, ECDSA, Ed25519, ML-DSA) and ed448.PublicKey
+// implements Equal; a key without it matches nothing.
 func publicKeysEqual(a, b interface{}) bool {
-	switch ak := a.(type) {
-	case *rsa.PublicKey:
-		if bk, ok := b.(*rsa.PublicKey); ok {
-			return ak.Equal(bk)
-		}
-	case *ecdsa.PublicKey:
-		if bk, ok := b.(*ecdsa.PublicKey); ok {
-			return ak.Equal(bk)
-		}
-	case ed25519.PublicKey:
-		if bk, ok := b.(ed25519.PublicKey); ok {
-			return ak.Equal(bk)
-		}
-	}
-	return false
+	ak, ok := a.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && ak.Equal(b)
 }
 
 // Info returns metadata about this registry instance, including trust anchors.
