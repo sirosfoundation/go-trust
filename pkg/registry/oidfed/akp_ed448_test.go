@@ -6,10 +6,14 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/json"
 	"math/big"
 	"testing"
 	"time"
 
+	oidfed "github.com/go-oidfed/lib"
+	oidfedjwx "github.com/go-oidfed/lib/jwx"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 	cryptoutil "github.com/sirosfoundation/go-cryptoutil"
 )
 
@@ -32,12 +36,8 @@ func TestPublicKeysEqual_MLDSAAndEd448(t *testing.T) {
 	}
 }
 
-// An x5c leaf with an ML-DSA key matches the entity's AKP JWK for it.
-func TestCertJWKMatches_MLDSACertificate(t *testing.T) {
-	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
-	if err != nil {
-		t.Fatal(err)
-	}
+func mldsaCert(t *testing.T, key *mldsa.PrivateKey) *x509.Certificate {
+	t.Helper()
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: "ml-dsa leaf"},
@@ -52,11 +52,46 @@ func TestCertJWKMatches_MLDSACertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub := base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
-	if !certJWKMatches(cert.PublicKey, map[string]interface{}{"kty": "AKP", "alg": "ML-DSA-65", "pub": pub, "kid": "k"}) {
-		t.Error("ML-DSA certificate key did not match its AKP JWK")
+	return cert
+}
+
+// akpSet parses an AKP JWK into a JWKS the way an entity statement's is.
+func akpSet(t *testing.T, key *mldsa.PrivateKey) oidfedjwx.JWKS {
+	t.Helper()
+	raw, _ := json.Marshal(map[string]string{
+		"kty": "AKP", "alg": "ML-DSA-65", "kid": "k",
+		"pub": base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()),
+	})
+	k, err := jwk.ParseKey(raw)
+	if err != nil {
+		t.Fatalf("parsing AKP JWK: %v", err)
 	}
-	if certJWKMatches(cert.PublicKey, map[string]interface{}{"kty": "AKP", "alg": "ML-DSA-44", "pub": pub}) {
-		t.Error("matched an AKP JWK with another alg")
+	set := jwk.NewSet()
+	if err := set.AddKey(k); err != nil {
+		t.Fatal(err)
+	}
+	return oidfedjwx.JWKS{Set: set}
+}
+
+// The x5c binding check finds an ML-DSA leaf's key in the entity's JWKS, and
+// only that key.
+func TestVerifyX5CKeyBinding_MLDSA(t *testing.T) {
+	key, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	other, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	x5c := []interface{}{base64.StdEncoding.EncodeToString(mldsaCert(t, key).Raw)}
+	reg := &OIDFedRegistry{}
+	for _, c := range []struct {
+		name string
+		jwks oidfedjwx.JWKS
+		want bool
+	}{{"listed key", akpSet(t, key), true}, {"other key", akpSet(t, other), false}} {
+		stmt := &oidfed.EntityStatement{EntityStatementPayload: oidfed.EntityStatementPayload{JWKS: c.jwks}}
+		got, _, err := reg.verifyX5CKeyBinding(x5c, stmt)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got != c.want {
+			t.Errorf("%s: bound = %v, want %v", c.name, got, c.want)
+		}
 	}
 }

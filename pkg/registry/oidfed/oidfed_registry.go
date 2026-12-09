@@ -980,11 +980,13 @@ func (r *OIDFedRegistry) verifyX5CKeyBinding(keys []interface{}, leafStatement *
 			continue
 		}
 
-		// Compare the raw public key from the JWK, then the JWK form of the
-		// certificate's key (for key types jwk.Export does not return as the
-		// crypto/x509 type, or cannot export).
-		rawKey, exportErr := jwk.Export[any](key)
-		if (exportErr == nil && publicKeysEqual(certPubKey, rawKey)) || certJWKMatches(certPubKey, entityJWK) {
+		// Extract raw public key from JWK and compare
+		rawKey, err := jwk.Export[any](key)
+		if err != nil {
+			continue
+		}
+
+		if publicKeysEqual(certPubKey, rawKey) {
 			details := map[string]interface{}{
 				"matched":  true,
 				"key_type": entityJWK["kty"],
@@ -1020,21 +1022,6 @@ func jwkKeyToMap(key interface{}) (map[string]interface{}, error) {
 func publicKeysEqual(a, b interface{}) bool {
 	ak, ok := a.(interface{ Equal(crypto.PublicKey) bool })
 	return ok && ak.Equal(b)
-}
-
-// certJWKMatches reports whether the JWK of a certificate's key matches
-// entityJWK. It covers keys that jwk.Export returns as a different Go type
-// than crypto/x509 does, such as ML-DSA.
-func certJWKMatches(certPubKey crypto.PublicKey, entityJWK map[string]interface{}) bool {
-	certJWK, err := cryptoutil.PublicKeyToJWK(certPubKey)
-	if err != nil {
-		return false
-	}
-	m := make(map[string]interface{}, len(certJWK))
-	for k, v := range certJWK {
-		m[k] = v
-	}
-	return registry.JWKsMatch(m, entityJWK)
 }
 
 // Info returns metadata about this registry instance, including trust anchors.
