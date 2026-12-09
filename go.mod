@@ -22,7 +22,7 @@ require (
 	github.com/multiformats/go-multibase v0.3.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/sirosfoundation/g119612 v0.8.5
-	github.com/sirosfoundation/go-cryptoutil v0.7.2
+	github.com/sirosfoundation/go-cryptoutil v0.7.3-0.20261209205451-59cf46966293
 	github.com/sirosfoundation/go-cryptoutil/brainpool v0.7.2
 	github.com/sirosfoundation/go-cryptoutil/ecparams v0.7.2
 	github.com/sirosfoundation/go-cryptoutil/jcs v0.1.0

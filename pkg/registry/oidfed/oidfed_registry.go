@@ -13,9 +13,7 @@ package oidfed
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/rsa"
+	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -982,13 +980,11 @@ func (r *OIDFedRegistry) verifyX5CKeyBinding(keys []interface{}, leafStatement *
 			continue
 		}
 
-		// Extract raw public key from JWK and compare
-		rawKey, err := jwk.Export[any](key)
-		if err != nil {
-			continue
-		}
-
-		if publicKeysEqual(certPubKey, rawKey) {
+		// Compare the raw public key from the JWK, then the JWK form of the
+		// certificate's key (for key types jwk.Export does not return as the
+		// crypto/x509 type, or cannot export).
+		rawKey, exportErr := jwk.Export[any](key)
+		if (exportErr == nil && publicKeysEqual(certPubKey, rawKey)) || certJWKMatches(certPubKey, entityJWK) {
 			details := map[string]interface{}{
 				"matched":  true,
 				"key_type": entityJWK["kty"],
@@ -1018,23 +1014,27 @@ func jwkKeyToMap(key interface{}) (map[string]interface{}, error) {
 	return m, nil
 }
 
-// publicKeysEqual compares two public keys for equality.
+// publicKeysEqual compares two public keys for equality. Every standard
+// library key type (RSA, ECDSA, Ed25519, ML-DSA) and cryptoutil.Ed448PublicKey
+// implements Equal; a key without it matches nothing.
 func publicKeysEqual(a, b interface{}) bool {
-	switch ak := a.(type) {
-	case *rsa.PublicKey:
-		if bk, ok := b.(*rsa.PublicKey); ok {
-			return ak.Equal(bk)
-		}
-	case *ecdsa.PublicKey:
-		if bk, ok := b.(*ecdsa.PublicKey); ok {
-			return ak.Equal(bk)
-		}
-	case ed25519.PublicKey:
-		if bk, ok := b.(ed25519.PublicKey); ok {
-			return ak.Equal(bk)
-		}
+	ak, ok := a.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && ak.Equal(b)
+}
+
+// certJWKMatches reports whether the JWK of a certificate's key matches
+// entityJWK. It covers keys that jwk.Export returns as a different Go type
+// than crypto/x509 does, such as ML-DSA.
+func certJWKMatches(certPubKey crypto.PublicKey, entityJWK map[string]interface{}) bool {
+	certJWK, err := cryptoutil.PublicKeyToJWK(certPubKey)
+	if err != nil {
+		return false
 	}
-	return false
+	m := make(map[string]interface{}, len(certJWK))
+	for k, v := range certJWK {
+		m[k] = v
+	}
+	return registry.JWKsMatch(m, entityJWK)
 }
 
 // Info returns metadata about this registry instance, including trust anchors.

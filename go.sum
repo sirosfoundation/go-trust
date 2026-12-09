@@ -227,6 +227,10 @@ github.com/sirosfoundation/g119612 v0.8.5 h1:VG+xJipmYD8e4iQbkrjTSZAiebzmG9XpTV1
 github.com/sirosfoundation/g119612 v0.8.5/go.mod h1:iacVP2svOlA/nvGy98jawYWHw6NXcgcK81WiiiNO4ZE=
 github.com/sirosfoundation/go-cryptoutil v0.7.2 h1:V6rVKSsaFD3tNL8nVHMSQ0KdRFE9K+XrFf2/yiWGe14=
 github.com/sirosfoundation/go-cryptoutil v0.7.2/go.mod h1:6JWcg/wLtALH2x6Hofa6VYX4b6XKiMNfXAVjp4yv9CA=
+github.com/sirosfoundation/go-cryptoutil v0.7.3-0.20261209204705-d18ae1a2e261 h1:OuyBgNWjfgLmq9XGkc6RMs4TjJm7BhAwY4cxqwm1V3Y=
+github.com/sirosfoundation/go-cryptoutil v0.7.3-0.20261209204705-d18ae1a2e261/go.mod h1:6JWcg/wLtALH2x6Hofa6VYX4b6XKiMNfXAVjp4yv9CA=
+github.com/sirosfoundation/go-cryptoutil v0.7.3-0.20261209205451-59cf46966293 h1:XFZLwyBaG1zlT/cCnfU/c9zCcIoODPjvRtHL7gqeRyA=
+github.com/sirosfoundation/go-cryptoutil v0.7.3-0.20261209205451-59cf46966293/go.mod h1:6JWcg/wLtALH2x6Hofa6VYX4b6XKiMNfXAVjp4yv9CA=
 github.com/sirosfoundation/go-cryptoutil/brainpool v0.7.2 h1:sGVZZDXrG/Evlg7KO64lfZYoTvZlqUyIbzO8/PY8ccg=
 github.com/sirosfoundation/go-cryptoutil/brainpool v0.7.2/go.mod h1:33wJuFE5FKWRT4kShbAk+PLq2QLXj8voarU9wl/YUZ4=
 github.com/sirosfoundation/go-cryptoutil/ecparams v0.7.2 h1:6CcIF+Y42sQiYu1u5GoL/XacpvPZOEE9bMq++GSdA4s=
