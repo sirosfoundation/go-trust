@@ -1017,7 +1017,7 @@ func jwkKeyToMap(key interface{}) (map[string]interface{}, error) {
 }
 
 // publicKeysEqual compares two public keys for equality. Every standard
-// library key type (RSA, ECDSA, Ed25519, ML-DSA) and cryptoutil.Ed448PublicKey
+// library key type (RSA, ECDSA, Ed25519, ML-DSA) and ed448.PublicKey
 // implements Equal; a key without it matches nothing.
 func publicKeysEqual(a, b interface{}) bool {
 	ak, ok := a.(interface{ Equal(crypto.PublicKey) bool })

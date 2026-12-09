@@ -17,6 +17,7 @@ import (
 
 	"github.com/sirosfoundation/g119612/pkg/utils/x509util"
 	cryptoutil "github.com/sirosfoundation/go-cryptoutil"
+	"github.com/sirosfoundation/go-cryptoutil/ed448"
 )
 
 // KeyFingerprint computes a SHA-256 fingerprint of a public key.
@@ -48,7 +49,7 @@ func sortedJWK(jwk map[string]string) map[string]string {
 // PublicKeyToCanonicalJWK converts a crypto.PublicKey to a canonical JWK representation.
 // Only includes the members the RFC 7638 thumbprint covers, for fingerprinting.
 // Supports ECDSA (P-256, P-384, P-521), RSA, Ed25519, Ed448
-// (cryptoutil.Ed448PublicKey) and ML-DSA (*mldsa.PublicKey, as an AKP JWK).
+// (ed448.PublicKey) and ML-DSA (*mldsa.PublicKey, as an AKP JWK).
 func PublicKeyToCanonicalJWK(pubKey crypto.PublicKey) (map[string]string, error) {
 	return cryptoutil.PublicKeyToJWK(pubKey)
 }
@@ -96,7 +97,11 @@ func ParseJWKPublicKey(jwk map[string]interface{}) (crypto.PublicKey, error) {
 	case "RSA":
 		return parseRSAPublicKey(jwk)
 	case "OKP":
-		if crv, _ := jwk["crv"].(string); crv != "Ed25519" {
+		switch crv, _ := jwk["crv"].(string); crv {
+		case "Ed25519":
+		case "Ed448":
+			return ed448.ParseJWK(jwk)
+		default:
 			return cryptoutil.ParsePublicKeyJWK(jwk)
 		}
 		return parseOKPPublicKey(jwk)

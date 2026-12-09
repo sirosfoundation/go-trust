@@ -14,7 +14,7 @@ import (
 	oidfed "github.com/go-oidfed/lib"
 	oidfedjwx "github.com/go-oidfed/lib/jwx"
 	"github.com/lestrrat-go/jwx/v4/jwk"
-	cryptoutil "github.com/sirosfoundation/go-cryptoutil"
+	"github.com/sirosfoundation/go-cryptoutil/ed448"
 )
 
 func TestPublicKeysEqual_MLDSAAndEd448(t *testing.T) {
@@ -27,12 +27,14 @@ func TestPublicKeysEqual_MLDSAAndEd448(t *testing.T) {
 	if publicKeysEqual(k1.PublicKey(), k2.PublicKey()) {
 		t.Error("different ML-DSA keys matched")
 	}
-	ed := cryptoutil.Ed448PublicKey(make([]byte, cryptoutil.Ed448PublicKeySize))
-	if !publicKeysEqual(ed, cryptoutil.Ed448PublicKey(make([]byte, cryptoutil.Ed448PublicKeySize))) {
+	ed, _, _ := ed448.GenerateKey(rand.Reader)
+	edOther, _, _ := ed448.GenerateKey(rand.Reader)
+	edSame, _ := ed448.NewPublicKey(ed.Bytes())
+	if !publicKeysEqual(ed, edSame) {
 		t.Error("equal Ed448 keys did not match")
 	}
-	if publicKeysEqual(ed, k1.PublicKey()) {
-		t.Error("Ed448 key matched an ML-DSA key")
+	if publicKeysEqual(ed, edOther) || publicKeysEqual(ed, k1.PublicKey()) {
+		t.Error("different keys matched")
 	}
 }
 

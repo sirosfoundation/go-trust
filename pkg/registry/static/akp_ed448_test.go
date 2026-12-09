@@ -3,12 +3,14 @@ package static
 import (
 	"crypto/ed25519"
 	"crypto/mldsa"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"os"
 	"testing"
 
 	cryptoutil "github.com/sirosfoundation/go-cryptoutil"
+	"github.com/sirosfoundation/go-cryptoutil/ed448"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -43,17 +45,20 @@ func TestKeyFingerprint_RFC9964AKP(t *testing.T) {
 }
 
 func TestKeyFingerprint_Ed448(t *testing.T) {
-	x := base64.RawURLEncoding.EncodeToString(make([]byte, cryptoutil.Ed448PublicKeySize))
-	jwk := map[string]interface{}{"kty": "OKP", "crv": "Ed448", "x": x}
+	edPub, _, err := ed448.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	jwk, err := edPub.JWK()
+	require.NoError(t, err)
 	pub, err := ParseJWKPublicKey(jwk)
 	require.NoError(t, err)
-	assert.IsType(t, cryptoutil.Ed448PublicKey{}, pub)
+	assert.True(t, edPub.Equal(pub), "parsed to %T", pub)
 	fp, err := KeyFingerprint(pub)
 	require.NoError(t, err)
 	want, err := cryptoutil.JWKThumbprint(jwk)
 	require.NoError(t, err)
 	assert.Equal(t, want, fp)
 
+	x := jwk["x"].(string)
 	jwk["x"] = x[:len(x)-4]
 	_, err = ParseJWKPublicKey(jwk)
 	assert.Error(t, err, "short Ed448 key")
