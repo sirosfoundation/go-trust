@@ -4,6 +4,20 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.33.0:start -->
+## [v0.33.0] - 2026-12-09
+
+### Added
+- Support for ML-DSA (AKP) and Ed448 keys in JWK matching, thumbprints, and fingerprints across the registry, did:jwks, LoTE, and OpenID Federation components. The static registry now parses AKP JWKs into ML-DSA public keys and Ed448 JWKs into Ed448 public keys, enabling post-quantum cryptography in trust infrastructure. (#287)
+
+### Fixed
+- JWK matching now correctly rejects two JWKs that both lack key material (e.g., `{"kty":"EC","crv":"P-256"}`). Previously these would incorrectly match, creating a security risk by treating incomplete key specifications as equivalent. (#287)
+
+### Changed
+- JWK matching, thumbprint generation, and fingerprinting now use shared helpers from go-cryptoutil v0.9.0, consolidating cryptographic operations and ensuring consistent behavior across components. (#287)
+- OpenID Federation `publicKeysEqual` now accepts any key type that implements the `Equal` method, allowing ML-DSA x5c leaf certificates to bind to their corresponding AKP JWKs in entity JWKS. (#287)
+<!-- release-notes:v0.33.0:end -->
+
 <!-- release-notes:v0.32.0:start -->
 ## [v0.32.0] - 2026-12-05
 
