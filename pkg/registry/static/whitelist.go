@@ -83,6 +83,11 @@ type WhitelistRegistry struct {
 	// published.
 	sourceGen map[string]uint64
 
+	// jwksURIErrs holds, per entryKey, a jwks_uris configuration error
+	// (conflicting or non-http(s) URLs). Such an entry stays bound, and its
+	// refresh fails with the error, so it is could-not-evaluate.
+	jwksURIErrs map[string]string
+
 	// keyHashes maps entity ID to a set of allowed key fingerprints.
 	// Each entity can have multiple keys (key rotation, different purposes).
 	keyHashes map[string]map[string]bool
@@ -412,13 +417,25 @@ func (r *WhitelistRegistry) resolveConfig() {
 
 	old := r.jwksURIs
 	r.jwksURIs = make(map[string]string, len(r.config.JWKSURIs))
+	r.jwksURIErrs = make(map[string]string)
 	for entry, uri := range r.config.JWKSURIs {
 		key := entryKey(entry)
 		if !r.listed(key) {
 			r.logger.Warn("jwks_uris entry names no list entry; it is ignored", "entry", entry)
 			continue
 		}
+		if prev, dup := r.jwksURIs[key]; dup && prev != uri {
+			// Two spellings of one entry name different sources: neither is
+			// used, and the entry is could-not-evaluate until this is fixed.
+			r.jwksURIErrs[key] = fmt.Sprintf("jwks_uris names more than one JWKS URL for %s", entry)
+		} else if !isHTTPScheme(uri) {
+			r.jwksURIErrs[key] = fmt.Sprintf("jwks_uris URL for %s is not an http(s) URL", entry)
+		}
 		r.jwksURIs[key] = uri
+	}
+	for key, msg := range r.jwksURIErrs {
+		r.jwksURIs[key] = ""
+		r.logger.Error("invalid jwks_uris configuration", "error", msg)
 	}
 	// Keys and load state from a source that is no longer configured for an
 	// entry must not stand in for the new one.
@@ -1402,8 +1419,9 @@ func (r *WhitelistRegistry) keysPending(norm string) (string, bool) {
 // working with a pattern). Other ids (x509_hash:, did:, x509_san_dns:) never had
 // keys loaded here. The caller holds r.mu.
 func (r *WhitelistRegistry) fetchable(entry string) bool {
-	if uri, ok := r.jwksURIs[entryKey(entry)]; ok {
-		return isHTTPScheme(uri)
+	if _, ok := r.jwksURIs[entryKey(entry)]; ok {
+		// Refreshed even when its URL is invalid, so the error is recorded.
+		return true
 	}
 	if entry == "*" || strings.HasSuffix(entry, "*") {
 		return false
@@ -1611,10 +1629,19 @@ func (r *WhitelistRegistry) refreshEntity(ctx context.Context, norm, entity stri
 	defer cancel()
 
 	r.mu.RLock()
-	src, gen := r.jwksURIs[norm], r.sourceGen[norm]
+	src, gen, cfgErr := r.jwksURIs[norm], r.sourceGen[norm], r.jwksURIErrs[norm]
 	r.mu.RUnlock()
 
-	keys, stale, err := r.fetchEntityKeys(fctx, entity, src)
+	var (
+		keys  []crypto.PublicKey
+		stale bool
+		err   error
+	)
+	if cfgErr != "" {
+		err = errors.New(cfgErr)
+	} else {
+		keys, stale, err = r.fetchEntityKeys(fctx, entity, src)
+	}
 	if err != nil {
 		r.logger.Warn("failed to fetch keys for entity",
 			"entity", entity,

@@ -607,3 +607,38 @@ func TestWhitelist_JWKSURIs_RollbackDuringFetch(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, resp.Decision, "B's key published after the rollback to A")
 }
+
+// A jwks_uris configuration error leaves the entry bound and makes it
+// could-not-evaluate with the error, whatever the map order: two spellings
+// of one entry with different URLs, or a URL that is not http(s).
+func TestWhitelist_JWKSURIs_ConfigErrorsFailClosed(t *testing.T) {
+	keys := signerKeys(t)
+	srv := jwksServer(t, map[string][]signerKey{"/a.json": keys[:1], "/b.json": keys[1:2]}, nil, nil)
+	cases := map[string]map[string]string{
+		"conflicting spellings": {
+			srv.URL + "/lists/fixed":  srv.URL + "/a.json",
+			srv.URL + "/lists/fixed/": srv.URL + "/b.json",
+		},
+		"not http(s)": {srv.URL + "/lists/fixed": "ftp://keys.example.org/jwks.json"},
+	}
+	for name, uris := range cases {
+		t.Run(name, func(t *testing.T) {
+			for range 20 { // map order varies between runs
+				reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+					Lists:     map[string][]string{"status-lists": {srv.URL + "/lists/fixed"}},
+					Actions:   map[string]string{"status-list-signer": "status-lists"},
+					JWKSURIs:  uris,
+					AllowHTTP: true,
+				}))
+				require.Error(t, reg.Refresh(context.Background()))
+				for _, k := range keys[:2] {
+					resp, err := reg.Evaluate(context.Background(), statusListSignerReq(srv.URL+"/lists/fixed", "jwk", k.jwk))
+					require.NoError(t, err)
+					require.False(t, resp.Decision, "%s accepted", k.name)
+					require.Equal(t, authzen.EvaluationStatusError, resp.Context.Reason[authzen.ReasonKeyEvaluationStatus])
+					require.Contains(t, resp.Context.Reason["error"], "jwks_uris")
+				}
+			}
+		})
+	}
+}
