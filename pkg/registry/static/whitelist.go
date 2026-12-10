@@ -74,6 +74,10 @@ type WhitelistRegistry struct {
 	// resolvedActions maps action name -> list name.
 	resolvedActions map[string]string
 
+	// jwksURIs maps a normalized list entry to its configured JWKS URL
+	// (WhitelistConfig.JWKSURIs).
+	jwksURIs map[string]string
+
 	// keyHashes maps entity ID to a set of allowed key fingerprints.
 	// Each entity can have multiple keys (key rotation, different purposes).
 	keyHashes map[string]map[string]bool
@@ -186,6 +190,20 @@ type WhitelistConfig struct {
 	//   4. {entity}/.well-known/openid-credential-issuer    (OpenID4VCI)
 	// and falls back to {entity}/.well-known/jwks.json if no jwks_uri is found.
 	JWKSEndpointPattern string `json:"jwks_endpoint_pattern,omitempty" yaml:"jwks_endpoint_pattern,omitempty"`
+
+	// JWKSURIs maps a list entry, written as it appears in a list, to the URL
+	// of the JWKS that holds its keys. Discovery and JWKSEndpointPattern are
+	// skipped for that entry. For a prefix entry (ending in *) the keys are
+	// fetched at refresh like any other entity's and bind every subject under
+	// the prefix that has no keys of its own. This is how a service whose
+	// subjects are created at runtime, such as a status list service's list
+	// URIs, is whitelisted with its signing key:
+	//
+	//	lists:
+	//	  status-list-signers: ["https://lists.example.org/lists/*"]
+	//	jwks_uris:
+	//	  "https://lists.example.org/lists/*": "https://lists.example.org/.well-known/jwks.json"
+	JWKSURIs map[string]string `json:"jwks_uris,omitempty" yaml:"jwks_uris,omitempty"`
 
 	// FetchTimeout is the timeout for fetching JWKS (default: 30s).
 	FetchTimeout string `json:"fetch_timeout,omitempty" yaml:"fetch_timeout,omitempty"`
@@ -373,6 +391,11 @@ func (r *WhitelistRegistry) resolveConfig() {
 
 	r.resolvedActions = r.config.ResolvedActions()
 
+	r.jwksURIs = make(map[string]string, len(r.config.JWKSURIs))
+	for entry, uri := range r.config.JWKSURIs {
+		r.jwksURIs[normalizeEntityID(entry)] = uri
+	}
+
 	// Merge legacy issuers and verifiers into resolved lists; ResolvedActions
 	// maps their default actions.
 	if len(r.config.Issuers) > 0 {
@@ -386,6 +409,24 @@ func (r *WhitelistRegistry) resolveConfig() {
 	if len(r.config.TrustedSubjects) > 0 {
 		r.resolvedLists["trusted_subjects"] = appendUnique(r.resolvedLists["trusted_subjects"], r.config.TrustedSubjects)
 	}
+
+	for entry := range r.config.JWKSURIs {
+		if !r.listed(normalizeEntityID(entry)) {
+			r.logger.Warn("jwks_uris entry names no list entry; it is ignored", "entry", entry)
+		}
+	}
+}
+
+// listed reports whether a normalized entry is written in any list.
+func (r *WhitelistRegistry) listed(norm string) bool {
+	for _, entries := range r.resolvedLists {
+		for _, entry := range entries {
+			if normalizeEntityID(entry) == norm {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // legacyIssuerActions and legacyVerifierActions are the actions the legacy
@@ -707,8 +748,12 @@ func (r *WhitelistRegistry) Evaluate(ctx context.Context, req *authzen.Evaluatio
 	// to compare against, there's no point parsing the presented key yet.
 	// Normalize the subject ID for lookup since keyHashes keys are normalized.
 	normSubjectID := normalizeEntityID(subjectID)
-	allowedKeys, hasKeys := r.keyHashes[normSubjectID]
-	if !hasKeys || len(allowedKeys) == 0 {
+	allowedKeys := r.keyHashes[normSubjectID]
+	var prefixPending string
+	if len(allowedKeys) == 0 {
+		allowedKeys, prefixPending = r.prefixKeys(subjectID, r.resolvedLists[matchedList])
+	}
+	if len(allowedKeys) == 0 {
 		// No keys cached for this entity via JWKS. If this entity was never
 		// JWKS-fetchable to begin with (a non-HTTP(S) scheme, e.g. OpenID4VP's
 		// x509_san_dns:example.com client_id_scheme) and the registry is
@@ -737,6 +782,9 @@ func (r *WhitelistRegistry) Evaluate(ctx context.Context, req *authzen.Evaluatio
 			// evaluate, not a verdict on the entity.
 			return r.denyUnavailable(subjectID, msg)
 		}
+		if prefixPending != "" {
+			return r.denyUnavailable(subjectID, prefixPending)
+		}
 		return r.deny(subjectID, "no keys cached for entity; call Refresh() to load keys")
 	}
 
@@ -751,6 +799,40 @@ func (r *WhitelistRegistry) Evaluate(ctx context.Context, req *authzen.Evaluatio
 	}
 
 	return r.deny(subjectID, "key fingerprint does not match any registered keys for this entity")
+}
+
+// prefixKeys returns the keys bound to subject through the prefix entries of
+// entries that have a JWKS URL (WhitelistConfig.JWKSURIs): the union of the
+// key sets of every such entry the subject falls under. When none of them has
+// keys and one is still loading or failed to load, it returns that cause. The
+// caller holds r.mu.
+func (r *WhitelistRegistry) prefixKeys(subject string, entries []string) (map[string]bool, string) {
+	normSubject := normalizeEntityID(subject)
+	var keys map[string]bool
+	var pending string
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry, "*") {
+			continue
+		}
+		norm := normalizeEntityID(entry)
+		if _, ok := r.jwksURIs[norm]; !ok {
+			continue
+		}
+		if entry != "*" && !strings.HasPrefix(normSubject, normalizeEntityID(strings.TrimSuffix(entry, "*"))) {
+			continue
+		}
+		if set := r.keyHashes[norm]; len(set) > 0 {
+			if keys == nil {
+				keys = make(map[string]bool, len(set))
+			}
+			for fp := range set {
+				keys[fp] = true
+			}
+		} else if msg, p := r.keysPending(norm); p && pending == "" {
+			pending = msg
+		}
+	}
+	return keys, pending
 }
 
 // isHTTPScheme reports whether id parses as a URL with an http/https scheme -
@@ -1229,12 +1311,16 @@ func (r *WhitelistRegistry) keysPending(norm string) (string, bool) {
 	return "", false
 }
 
-// fetchable reports whether a list entry is one whose JWKS can be fetched: not a
+// fetchable reports whether a list entry is one whose JWKS can be fetched: one
+// with an http(s) JWKS URL in JWKSURIs (prefix entries included), or not a
 // wildcard, and either an http(s) id or, with an explicit JWKSEndpointPattern,
 // an id that the pattern turns into an http(s) URL (so scheme-less ids keep
 // working with a pattern). Other ids (x509_hash:, did:, x509_san_dns:) never had
 // keys loaded here. The caller holds r.mu.
 func (r *WhitelistRegistry) fetchable(entry string) bool {
+	if uri, ok := r.jwksURIs[normalizeEntityID(entry)]; ok {
+		return isHTTPScheme(uri)
+	}
 	if entry == "*" || strings.HasSuffix(entry, "*") {
 		return false
 	}
@@ -1589,6 +1675,12 @@ func (r *WhitelistRegistry) countTotalKeys() int {
 //
 // Falls back to {entity}/.well-known/jwks.json if discovery yields nothing.
 func (r *WhitelistRegistry) fetchEntityKeys(ctx context.Context, entity string) ([]crypto.PublicKey, bool, error) {
+	r.mu.RLock()
+	uri, ok := r.jwksURIs[normalizeEntityID(entity)]
+	r.mu.RUnlock()
+	if ok {
+		return r.fetchJWKSFromURL(ctx, uri)
+	}
 	if r.config.JWKSEndpointPattern != "" {
 		// Explicit pattern configured — use it directly (backward compat)
 		return r.fetchJWKSFromURL(ctx, r.buildJWKSURL(entity))
