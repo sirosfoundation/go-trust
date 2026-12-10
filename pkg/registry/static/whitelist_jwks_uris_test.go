@@ -741,3 +741,39 @@ func TestWhitelist_JWKSURIs_RemovedDiscoveryEntryForgotten(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, resp.Decision, "%v", resp.Context.Reason)
 }
+
+// An exact entry removed while its first discovery fetch is in flight is not
+// published when the fetch completes.
+func TestWhitelist_JWKSURIs_EntryRemovedDuringFirstFetch(t *testing.T) {
+	keys := signerKeys(t)
+	release := make(chan struct{})
+	arrived := make(chan struct{}, 1)
+	held := "/lists/fixed/.well-known/jwks.json"
+	srv := jwksServer(t, map[string][]signerKey{"/prefix.json": keys[:1], held: keys[1:2]},
+		map[string]chan struct{}{held: release}, arrived)
+	fixed := srv.URL + "/lists/fixed"
+	config := func(withFixed bool) WhitelistConfig {
+		cfg := prefixConfig(srv.URL)
+		cfg.JWKSURIs[srv.URL+"/lists/*"] = srv.URL + "/prefix.json"
+		if withFixed {
+			cfg.Lists["status-lists"] = append(cfg.Lists["status-lists"], fixed)
+		}
+		return cfg
+	}
+	reg := NewWhitelistRegistry(WithWhitelistConfig(config(true)))
+	done := make(chan struct{})
+	go func() {
+		_ = reg.Refresh(context.Background())
+		close(done)
+	}()
+	<-arrived // the first discovery fetch for the exact entry is in flight
+	reg.SetConfig(config(false))
+	close(release)
+	<-done
+	resp, err := reg.Evaluate(context.Background(), statusListSignerReq(fixed, "jwk", keys[1].jwk))
+	require.NoError(t, err)
+	assert.False(t, resp.Decision, "removed entry's key published")
+	resp, err = reg.Evaluate(context.Background(), statusListSignerReq(fixed, "jwk", keys[0].jwk))
+	require.NoError(t, err)
+	assert.True(t, resp.Decision, "%v", resp.Context.Reason)
+}

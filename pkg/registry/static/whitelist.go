@@ -1678,8 +1678,9 @@ func (r *WhitelistRegistry) refreshEntity(ctx context.Context, norm, entity stri
 			"entity", entity,
 			"error", err)
 		r.mu.Lock()
-		if r.sourceGen[norm] != gen {
-			// The entry's JWKS URL changed during the fetch.
+		if r.sourceGen[norm] != gen || !r.configured(norm, entity) {
+			// The entry's JWKS URL changed, or the entry was removed, during
+			// the fetch.
 			r.mu.Unlock()
 			return nil
 		}
@@ -1707,8 +1708,9 @@ func (r *WhitelistRegistry) refreshEntity(ctx context.Context, norm, entity stri
 	}
 
 	r.mu.Lock()
-	if r.sourceGen[norm] != gen {
-		// The entry's JWKS URL changed during the fetch.
+	if r.sourceGen[norm] != gen || !r.configured(norm, entity) {
+		// The entry's JWKS URL changed, or the entry was removed, during the
+		// fetch.
 		r.mu.Unlock()
 		return nil
 	}
