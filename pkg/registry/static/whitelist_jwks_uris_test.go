@@ -22,6 +22,7 @@ import (
 	cryptoutil "github.com/sirosfoundation/go-cryptoutil"
 	"github.com/sirosfoundation/go-cryptoutil/ed448"
 	"github.com/sirosfoundation/go-trust/pkg/authzen"
+	"github.com/sirosfoundation/go-trust/pkg/registry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -548,4 +549,61 @@ func TestWhitelist_JWKSURIs_UnlistedMappingIgnored(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.True(t, resp.Decision, "%v", resp.Context.Reason)
+}
+
+// RegistryManager rewrites "x509_san_dns:host" to "https://host" before the
+// registry sees it. An exact binding written in the client_id form is still
+// found, so a CA-valid certificate does not bypass it.
+func TestWhitelist_JWKSURIs_BindingFoundAfterManagerRewrite(t *testing.T) {
+	rootPEM, leafDER, _, _, _ := mldsaChain(t)
+	srv := statusListServer(t, nil)
+	reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		Lists:                  map[string][]string{"verifiers": {"x509_san_dns:verifier.example.com", "*"}},
+		Actions:                map[string]string{"credential-verifier": "verifiers"},
+		TrustX509ViaSystemCA:   true,
+		AdditionalTrustedRoots: []string{string(rootPEM)},
+		JWKSURIs:               map[string]string{"x509_san_dns:verifier.example.com": srv.URL + "/missing.json"},
+		AllowHTTP:              true,
+	}))
+	require.Error(t, reg.Refresh(context.Background()))
+	req := &authzen.EvaluationRequest{
+		Subject:  authzen.Subject{ID: registry.NormalizeSubjectID("x509_san_dns:verifier.example.com")},
+		Action:   &authzen.Action{Name: "credential-verifier"},
+		Resource: authzen.Resource{Type: "x5c", Key: []interface{}{base64.StdEncoding.EncodeToString(leafDER)}},
+	}
+	registry.StashOriginalSubjectID(req, "x509_san_dns:verifier.example.com")
+	resp, err := reg.Evaluate(context.Background(), req)
+	require.NoError(t, err)
+	assert.False(t, resp.Decision, "certificate bypassed the binding")
+	assert.Equal(t, authzen.EvaluationStatusError, resp.Context.Reason[authzen.ReasonKeyEvaluationStatus])
+}
+
+// A source switched A -> B -> A while a fetch of B is in flight: B's keys
+// are not published under A.
+func TestWhitelist_JWKSURIs_RollbackDuringFetch(t *testing.T) {
+	keys := signerKeys(t)
+	release := make(chan struct{})
+	arrived := make(chan struct{}, 1)
+	srv := jwksServer(t, map[string][]signerKey{"/a.json": keys[:1], "/b.json": keys[1:2]},
+		map[string]chan struct{}{"/b.json": release}, arrived)
+	withSource := func(uri string) WhitelistConfig {
+		cfg := prefixConfig(srv.URL)
+		cfg.JWKSURIs[srv.URL+"/lists/*"] = srv.URL + uri
+		return cfg
+	}
+	reg := NewWhitelistRegistry(WithWhitelistConfig(withSource("/b.json")))
+	done := make(chan struct{})
+	go func() {
+		_ = reg.Refresh(context.Background())
+		close(done)
+	}()
+	<-arrived // the fetch of B has reached the server
+	reg.SetConfig(withSource("/a.json"))
+	reg.SetConfig(withSource("/b.json"))
+	reg.SetConfig(withSource("/a.json"))
+	close(release)
+	<-done
+	resp, err := reg.Evaluate(context.Background(), statusListSignerReq(srv.URL+"/lists/1", "jwk", keys[1].jwk))
+	require.NoError(t, err)
+	assert.False(t, resp.Decision, "B's key published after the rollback to A")
 }

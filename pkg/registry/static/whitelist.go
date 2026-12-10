@@ -78,6 +78,11 @@ type WhitelistRegistry struct {
 	// configured JWKS URL (WhitelistConfig.JWKSURIs).
 	jwksURIs map[string]string
 
+	// sourceGen counts, per entryKey, the changes of the entry's JWKS URL, so
+	// a fetch that started before a change (even one later undone) is not
+	// published.
+	sourceGen map[string]uint64
+
 	// keyHashes maps entity ID to a set of allowed key fingerprints.
 	// Each entity can have multiple keys (key rotation, different purposes).
 	keyHashes map[string]map[string]bool
@@ -429,8 +434,13 @@ func (r *WhitelistRegistry) resolveConfig() {
 	}
 }
 
-// forget drops the cached keys and load state of an entry (by entryKey).
+// forget drops the cached keys and load state of an entry (by entryKey) and
+// starts a new source generation for it.
 func (r *WhitelistRegistry) forget(key string) {
+	if r.sourceGen == nil {
+		r.sourceGen = make(map[string]uint64)
+	}
+	r.sourceGen[key]++
 	delete(r.keyHashes, key)
 	delete(r.fetchErrs, key)
 	delete(r.fetched, key)
@@ -441,14 +451,23 @@ func (r *WhitelistRegistry) forget(key string) {
 // subject that is written like the prefix ("https://h/lists/*").
 const prefixSourceMark = "\x00prefix:"
 
+// canonicalID is the form an id takes for key lookups: the client_id_scheme
+// rewrite RegistryManager applies to subjects (registry.NormalizeSubjectID,
+// "x509_san_dns:host" -> "https://host"), then normalizeEntityID. Entries and
+// subjects both go through it, so a binding is found whether the request came
+// through the manager or not.
+func canonicalID(id string) string {
+	return normalizeEntityID(registry.NormalizeSubjectID(id))
+}
+
 // entryKey is the cache key of a list entry in keyHashes, fetchErrs, fetched
-// and jwksURIs: the normalized id for an exact entry, and the normalized
-// prefix behind prefixSourceMark for a prefix entry.
+// and jwksURIs: the canonical id for an exact entry, and the canonical prefix
+// behind prefixSourceMark for a prefix entry.
 func entryKey(entry string) string {
 	if strings.HasSuffix(entry, "*") {
-		return prefixSourceMark + normalizeEntityID(entry)
+		return prefixSourceMark + canonicalID(entry)
 	}
-	return normalizeEntityID(entry)
+	return canonicalID(entry)
 }
 
 // listed reports whether an entry (by entryKey) is written in any list.
@@ -781,7 +800,7 @@ func (r *WhitelistRegistry) Evaluate(ctx context.Context, req *authzen.Evaluatio
 	// trying to extract a key from the request - if there's nothing cached
 	// to compare against, there's no point parsing the presented key yet.
 	// Normalize the subject ID for lookup since keyHashes keys are normalized.
-	normSubjectID := normalizeEntityID(subjectID)
+	normSubjectID := canonicalID(subjectID)
 	var allowedKeys map[string]bool
 	var bound bool
 	if !strings.HasPrefix(normSubjectID, prefixSourceMark) {
@@ -857,7 +876,7 @@ func (r *WhitelistRegistry) Evaluate(ctx context.Context, req *authzen.Evaluatio
 // still loading or failed to load, pending is the cause. bound reports whether
 // any such entry covers the subject at all. The caller holds r.mu.
 func (r *WhitelistRegistry) prefixKeys(subject string, entries []string) (keys map[string]bool, pending string, bound bool) {
-	normSubject := normalizeEntityID(subject)
+	normSubject := canonicalID(subject)
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry, "*") {
 			continue
@@ -866,7 +885,7 @@ func (r *WhitelistRegistry) prefixKeys(subject string, entries []string) (keys m
 		if _, ok := r.jwksURIs[norm]; !ok {
 			continue
 		}
-		if entry != "*" && !prefixMatches(normSubject, entry) {
+		if entry != "*" && !prefixMatchesWith(normSubject, entry, canonicalID) {
 			continue
 		}
 		bound = true
@@ -1230,8 +1249,13 @@ func normalizeEntityID(id string) string {
 // below that path or host: "https://h/lists/*" does not match
 // "https://h/lists-x/1", and "https://h/*" does not match "https://h.evil/1".
 func prefixMatches(normSubject, entry string) bool {
+	return prefixMatchesWith(normSubject, entry, normalizeEntityID)
+}
+
+// prefixMatchesWith is prefixMatches with the prefix normalized by norm.
+func prefixMatchesWith(normSubject, entry string, norm func(string) string) bool {
 	prefix := strings.TrimSuffix(entry, "*")
-	normPrefix := normalizeEntityID(prefix)
+	normPrefix := norm(prefix)
 	if !strings.HasSuffix(prefix, "/") {
 		return strings.HasPrefix(normSubject, normPrefix)
 	}
@@ -1587,16 +1611,16 @@ func (r *WhitelistRegistry) refreshEntity(ctx context.Context, norm, entity stri
 	defer cancel()
 
 	r.mu.RLock()
-	src := r.jwksURIs[norm]
+	src, gen := r.jwksURIs[norm], r.sourceGen[norm]
 	r.mu.RUnlock()
 
-	keys, stale, err := r.fetchEntityKeys(fctx, entity)
+	keys, stale, err := r.fetchEntityKeys(fctx, entity, src)
 	if err != nil {
 		r.logger.Warn("failed to fetch keys for entity",
 			"entity", entity,
 			"error", err)
 		r.mu.Lock()
-		if r.jwksURIs[norm] != src {
+		if r.sourceGen[norm] != gen {
 			// The entry's JWKS URL changed during the fetch.
 			r.mu.Unlock()
 			return nil
@@ -1625,7 +1649,7 @@ func (r *WhitelistRegistry) refreshEntity(ctx context.Context, norm, entity stri
 	}
 
 	r.mu.Lock()
-	if r.jwksURIs[norm] != src {
+	if r.sourceGen[norm] != gen {
 		// The entry's JWKS URL changed during the fetch.
 		r.mu.Unlock()
 		return nil
@@ -1739,7 +1763,9 @@ func (r *WhitelistRegistry) countTotalKeys() int {
 	return count
 }
 
-// fetchEntityKeys fetches JWKS from an entity's endpoint.
+// fetchEntityKeys fetches JWKS from an entity's endpoint. A jwksURI (the
+// entry's jwks_uris source, read by the caller with its generation) is
+// fetched directly.
 // When JWKSEndpointPattern is explicitly configured, it is used directly.
 // Otherwise, standard metadata discovery is attempted first:
 //  1. SD-JWT VC §5.3 JWT VC Issuer Metadata (.well-known/jwt-vc-issuer) — supports inline JWKS
@@ -1748,12 +1774,9 @@ func (r *WhitelistRegistry) countTotalKeys() int {
 //  4. OpenID4VCI Metadata (.well-known/openid-credential-issuer)
 //
 // Falls back to {entity}/.well-known/jwks.json if discovery yields nothing.
-func (r *WhitelistRegistry) fetchEntityKeys(ctx context.Context, entity string) ([]crypto.PublicKey, bool, error) {
-	r.mu.RLock()
-	uri, ok := r.jwksURIs[entryKey(entity)]
-	r.mu.RUnlock()
-	if ok {
-		return r.fetchJWKSFromURL(ctx, uri)
+func (r *WhitelistRegistry) fetchEntityKeys(ctx context.Context, entity, jwksURI string) ([]crypto.PublicKey, bool, error) {
+	if jwksURI != "" {
+		return r.fetchJWKSFromURL(ctx, jwksURI)
 	}
 	if r.config.JWKSEndpointPattern != "" {
 		// Explicit pattern configured — use it directly (backward compat)
