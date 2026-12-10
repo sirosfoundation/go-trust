@@ -708,3 +708,36 @@ func TestWhitelist_JWKSURIs_QueuedTargetRevalidated(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, resp.Decision, "%v", resp.Context.Reason)
 }
+
+// Removing an exact entry that found its keys by discovery drops them at
+// once: the subject, still admitted by a bound prefix, is judged by the
+// prefix's keys only.
+func TestWhitelist_JWKSURIs_RemovedDiscoveryEntryForgotten(t *testing.T) {
+	keys := signerKeys(t)
+	srv := jwksServer(t, map[string][]signerKey{
+		"/prefix.json":                       keys[:1],
+		"/lists/fixed/.well-known/jwks.json": keys[1:2],
+	}, nil, nil)
+	fixed := srv.URL + "/lists/fixed"
+	config := func(withFixed bool) WhitelistConfig {
+		cfg := prefixConfig(srv.URL)
+		cfg.JWKSURIs[srv.URL+"/lists/*"] = srv.URL + "/prefix.json"
+		if withFixed {
+			cfg.Lists["status-lists"] = append(cfg.Lists["status-lists"], fixed)
+		}
+		return cfg
+	}
+	reg := NewWhitelistRegistry(WithWhitelistConfig(config(true)))
+	require.NoError(t, reg.Refresh(context.Background()))
+	resp, err := reg.Evaluate(context.Background(), statusListSignerReq(fixed, "jwk", keys[1].jwk))
+	require.NoError(t, err)
+	require.True(t, resp.Decision, "discovered key not loaded: %v", resp.Context.Reason)
+
+	reg.SetConfig(config(false)) // no refresh after this
+	resp, err = reg.Evaluate(context.Background(), statusListSignerReq(fixed, "jwk", keys[1].jwk))
+	require.NoError(t, err)
+	assert.False(t, resp.Decision, "removed entry's discovered key still accepted")
+	resp, err = reg.Evaluate(context.Background(), statusListSignerReq(fixed, "jwk", keys[0].jwk))
+	require.NoError(t, err)
+	assert.True(t, resp.Decision, "%v", resp.Context.Reason)
+}

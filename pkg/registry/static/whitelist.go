@@ -449,6 +449,32 @@ func (r *WhitelistRegistry) resolveConfig() {
 			r.forget(key)
 		}
 	}
+	// Entries no longer configured (or no longer fetchable) lose their keys
+	// now, not at the next full refresh.
+	configured := make(map[string]bool)
+	for _, entries := range r.resolvedLists {
+		for _, entry := range entries {
+			if r.fetchable(entry) {
+				configured[entryKey(entry)] = true
+			}
+		}
+	}
+	for _, m := range []map[string]bool{r.fetched, mapKeys(r.keyHashes), mapKeys(r.fetchErrs)} {
+		for key := range m {
+			if !configured[key] {
+				r.forget(key)
+			}
+		}
+	}
+}
+
+// mapKeys returns the key set of m.
+func mapKeys[V any](m map[string]V) map[string]bool {
+	out := make(map[string]bool, len(m))
+	for k := range m {
+		out[k] = true
+	}
+	return out
 }
 
 // forget drops the cached keys and load state of an entry (by entryKey) and
