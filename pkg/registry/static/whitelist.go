@@ -415,7 +415,7 @@ func (r *WhitelistRegistry) resolveConfig() {
 		r.resolvedLists["trusted_subjects"] = appendUnique(r.resolvedLists["trusted_subjects"], r.config.TrustedSubjects)
 	}
 
-	old := r.jwksURIs
+	old, oldErrs := r.jwksURIs, r.jwksURIErrs
 	r.jwksURIs = make(map[string]string, len(r.config.JWKSURIs))
 	r.jwksURIErrs = make(map[string]string)
 	for entry, uri := range r.config.JWKSURIs {
@@ -439,8 +439,8 @@ func (r *WhitelistRegistry) resolveConfig() {
 	}
 	// Keys and load state from a source that is no longer configured for an
 	// entry must not stand in for the new one.
-	for key := range old {
-		if r.jwksURIs[key] != old[key] {
+	for key, uri := range old {
+		if now, ok := r.jwksURIs[key]; !ok || now != uri || r.jwksURIErrs[key] != oldErrs[key] {
 			r.forget(key)
 		}
 	}

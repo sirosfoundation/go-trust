@@ -642,3 +642,31 @@ func TestWhitelist_JWKSURIs_ConfigErrorsFailClosed(t *testing.T) {
 		})
 	}
 }
+
+// Removing an invalid binding clears its recorded error: the subject is then
+// judged as an unbound entry again, a settled denial.
+func TestWhitelist_JWKSURIs_RemovingInvalidBindingClearsError(t *testing.T) {
+	keys := signerKeys(t)
+	cfg := WhitelistConfig{
+		Lists:    map[string][]string{"issuers": {"did:example:issuer"}},
+		Actions:  map[string]string{"issuer": "issuers"},
+		JWKSURIs: map[string]string{"did:example:issuer": "ftp://keys.example.org/jwks.json"},
+	}
+	reg := NewWhitelistRegistry(WithWhitelistConfig(cfg))
+	require.Error(t, reg.Refresh(context.Background()))
+	req := &authzen.EvaluationRequest{
+		Subject:  authzen.Subject{ID: "did:example:issuer"},
+		Action:   &authzen.Action{Name: "issuer"},
+		Resource: authzen.Resource{Type: "jwk", Key: []interface{}{keys[0].jwk}},
+	}
+	resp, err := reg.Evaluate(context.Background(), req)
+	require.NoError(t, err)
+	require.Equal(t, authzen.EvaluationStatusError, resp.Context.Reason[authzen.ReasonKeyEvaluationStatus])
+
+	cfg.JWKSURIs = nil
+	reg.SetConfig(cfg)
+	resp, err = reg.Evaluate(context.Background(), req)
+	require.NoError(t, err)
+	assert.False(t, resp.Decision)
+	assert.Nil(t, resp.Context.Reason[authzen.ReasonKeyEvaluationStatus], "%v", resp.Context.Reason)
+}
