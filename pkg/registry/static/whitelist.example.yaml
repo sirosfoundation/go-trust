@@ -24,3 +24,16 @@ verifiers:
 # they act as issuer or verifier
 trusted_subjects:
   - https://trusted-any-role.example.com
+
+# Keys for subjects created at runtime, such as a status list service's list
+# URIs: a prefix entry gets the keys of the JWKS URL named in jwks_uris, and
+# they bind every subject under the prefix. An exact entry can name a JWKS URL
+# too, in place of metadata discovery.
+#
+# lists:
+#   status-list-signers:
+#     - https://lists.example.org/lists/*
+# actions:
+#   status-list-signer: status-list-signers
+# jwks_uris:
+#   "https://lists.example.org/lists/*": https://lists.example.org/.well-known/jwks.json

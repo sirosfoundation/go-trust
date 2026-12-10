@@ -158,6 +158,7 @@ A few `server` settings can also be set via CLI flag (`gt -host`, `-port`, `-ext
 | `registries.whitelist.allow_http` | — | boolean | AllowHTTP permits JWKS auto-discovery over plain HTTP instead of requiring HTTPS. Testing only - see pkg/registry/static.WhitelistConfig. |
 | `registries.whitelist.trust_x509_via_system_ca` | — | boolean | TrustX509ViaSystemCA enables the system-CA-pool fallback for whitelisted entities with no JWKS endpoint (e.g. OpenID4VP x509_san_dns or x509_hash client_id_scheme verifiers) - see pkg/registry/static.WhitelistConfig.TrustX509ViaSystemCA. |
 | `registries.whitelist.additional_trusted_roots` | — | string list | AdditionalTrustedRoots is a list of PEM-encoded CA certificates merged into TrustX509ViaSystemCA's chain-validation pool - see pkg/registry/static.WhitelistConfig.AdditionalTrustedRoots. |
+| `registries.whitelist.jwks_uris` | — | map[string]string (object) | JWKSURIs maps a list entry, exact or prefix, to the JWKS URL its keys come from - see pkg/registry/static.WhitelistConfig.JWKSURIs. |
 
 ## registries.oidfed
 
