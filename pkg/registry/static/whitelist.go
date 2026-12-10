@@ -749,9 +749,12 @@ func (r *WhitelistRegistry) Evaluate(ctx context.Context, req *authzen.Evaluatio
 	// Normalize the subject ID for lookup since keyHashes keys are normalized.
 	normSubjectID := normalizeEntityID(subjectID)
 	allowedKeys := r.keyHashes[normSubjectID]
+	_, bound := r.jwksURIs[normSubjectID]
 	var prefixPending string
 	if len(allowedKeys) == 0 {
-		allowedKeys, prefixPending = r.prefixKeys(subjectID, r.resolvedLists[matchedList])
+		var prefixBound bool
+		allowedKeys, prefixPending, prefixBound = r.prefixKeys(subjectID, r.resolvedLists[matchedList])
+		bound = bound || prefixBound
 	}
 	if len(allowedKeys) == 0 {
 		// No keys cached for this entity via JWKS. If this entity was never
@@ -774,7 +777,9 @@ func (r *WhitelistRegistry) Evaluate(ctx context.Context, req *authzen.Evaluatio
 		// back to subjectID) when Evaluate is called directly, as all of this
 		// package's own tests do.
 		originalSubjectID := registry.OriginalSubjectID(req)
-		if r.config.TrustX509ViaSystemCA && isCertificateArrayResourceType(req.Resource.Type) && !isHTTPScheme(originalSubjectID) {
+		// A subject with keys bound through jwks_uris is decided by those
+		// keys only, never by the certificate pool.
+		if r.config.TrustX509ViaSystemCA && !bound && isCertificateArrayResourceType(req.Resource.Type) && !isHTTPScheme(originalSubjectID) {
 			return r.evaluateViaSystemCA(subjectID, originalSubjectID, role, matchedList, req)
 		}
 		if msg, pending := r.keysPending(normSubjectID); pending {
@@ -797,19 +802,22 @@ func (r *WhitelistRegistry) Evaluate(ctx context.Context, req *authzen.Evaluatio
 	if allowedKeys[keyFingerprint] {
 		return r.allowWithKey(subjectID, role, matchedList, keyFingerprint, req)
 	}
+	if prefixPending != "" {
+		// Another prefix source that covers the subject has not loaded: the
+		// key may be one of its keys.
+		return r.denyUnavailable(subjectID, prefixPending)
+	}
 
 	return r.deny(subjectID, "key fingerprint does not match any registered keys for this entity")
 }
 
 // prefixKeys returns the keys bound to subject through the prefix entries of
 // entries that have a JWKS URL (WhitelistConfig.JWKSURIs): the union of the
-// key sets of every such entry the subject falls under. When none of them has
-// keys and one is still loading or failed to load, it returns that cause. The
-// caller holds r.mu.
-func (r *WhitelistRegistry) prefixKeys(subject string, entries []string) (map[string]bool, string) {
+// key sets of every such entry the subject falls under. When one of them is
+// still loading or failed to load, pending is the cause. bound reports whether
+// any such entry covers the subject at all. The caller holds r.mu.
+func (r *WhitelistRegistry) prefixKeys(subject string, entries []string) (keys map[string]bool, pending string, bound bool) {
 	normSubject := normalizeEntityID(subject)
-	var keys map[string]bool
-	var pending string
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry, "*") {
 			continue
@@ -818,9 +826,10 @@ func (r *WhitelistRegistry) prefixKeys(subject string, entries []string) (map[st
 		if _, ok := r.jwksURIs[norm]; !ok {
 			continue
 		}
-		if entry != "*" && !strings.HasPrefix(normSubject, normalizeEntityID(strings.TrimSuffix(entry, "*"))) {
+		if entry != "*" && !prefixMatches(normSubject, entry) {
 			continue
 		}
+		bound = true
 		if set := r.keyHashes[norm]; len(set) > 0 {
 			if keys == nil {
 				keys = make(map[string]bool, len(set))
@@ -832,7 +841,7 @@ func (r *WhitelistRegistry) prefixKeys(subject string, entries []string) (map[st
 			pending = msg
 		}
 	}
-	return keys, pending
+	return keys, pending, bound
 }
 
 // isHTTPScheme reports whether id parses as a URL with an http/https scheme -
@@ -1176,6 +1185,19 @@ func normalizeEntityID(id string) string {
 // matchesList checks if subject matches any entry in the list.
 // Supports exact match and prefix match (entries ending with *).
 // Comparison is scheme-agnostic: https:// is stripped before comparing.
+// prefixMatches reports whether a normalized subject falls under a prefix
+// entry (one ending in *). A prefix that ends in "/" before the * matches only
+// below that path or host: "https://h/lists/*" does not match
+// "https://h/lists-x/1", and "https://h/*" does not match "https://h.evil/1".
+func prefixMatches(normSubject, entry string) bool {
+	prefix := strings.TrimSuffix(entry, "*")
+	normPrefix := normalizeEntityID(prefix)
+	if !strings.HasSuffix(prefix, "/") {
+		return strings.HasPrefix(normSubject, normPrefix)
+	}
+	return normSubject == normPrefix || strings.HasPrefix(normSubject, normPrefix+"/")
+}
+
 func (r *WhitelistRegistry) matchesList(subject string, list []string) bool {
 	normSubject := normalizeEntityID(subject)
 	for _, entry := range list {
@@ -1183,9 +1205,7 @@ func (r *WhitelistRegistry) matchesList(subject string, list []string) bool {
 			return true // Wildcard matches all
 		}
 		if strings.HasSuffix(entry, "*") {
-			prefix := strings.TrimSuffix(entry, "*")
-			normPrefix := normalizeEntityID(prefix)
-			if strings.HasPrefix(normSubject, normPrefix) {
+			if prefixMatches(normSubject, entry) {
 				return true
 			}
 		} else if normalizeEntityID(entry) == normSubject {

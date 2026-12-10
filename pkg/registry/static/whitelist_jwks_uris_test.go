@@ -256,10 +256,13 @@ func TestWhitelist_JWKSURIs_HTTPSRequired(t *testing.T) {
 
 // An ML-DSA chain validates on the certificate path (trust_x509_via_system_ca
 // with a configured root): ML-DSA-65 root, ML-DSA-44 leaf naming the host.
-func TestWhitelist_SystemCA_MLDSAChain(t *testing.T) {
+// mldsaChain returns an ML-DSA-65 root (PEM), an ML-DSA-44 leaf for
+// verifier.example.com issued by it (DER), and the root and leaf templates.
+func mldsaChain(t *testing.T) (rootPEM []byte, leafDER []byte, rootTmpl, leafTmpl *x509.Certificate, leafKey *mldsa.PrivateKey) {
+	t.Helper()
 	rootKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	require.NoError(t, err)
-	rootTmpl := &x509.Certificate{
+	rootTmpl = &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: "ML-DSA root"},
 		NotBefore:             time.Now().Add(-time.Hour),
@@ -273,9 +276,9 @@ func TestWhitelist_SystemCA_MLDSAChain(t *testing.T) {
 	root, err := x509.ParseCertificate(rootDER)
 	require.NoError(t, err)
 
-	leafKey, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	leafKey, err = mldsa.GenerateKey(mldsa.MLDSA44())
 	require.NoError(t, err)
-	leafTmpl := &x509.Certificate{
+	leafTmpl = &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "verifier.example.com"},
 		DNSNames:     []string{"verifier.example.com"},
@@ -284,10 +287,14 @@ func TestWhitelist_SystemCA_MLDSAChain(t *testing.T) {
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	}
-	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, root, leafKey.PublicKey(), rootKey)
+	leafDER, err = x509.CreateCertificate(rand.Reader, leafTmpl, root, leafKey.PublicKey(), rootKey)
 	require.NoError(t, err)
 
-	rootPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER}), leafDER, rootTmpl, leafTmpl, leafKey
+}
+
+func TestWhitelist_SystemCA_MLDSAChain(t *testing.T) {
+	rootPEM, leafDER, rootTmpl, leafTmpl, leafKey := mldsaChain(t)
 	reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
 		Lists:                  map[string][]string{"verifiers": {"x509_san_dns:verifier.example.com"}},
 		Actions:                map[string]string{"credential-verifier": "verifiers"},
@@ -317,6 +324,8 @@ func TestWhitelist_SystemCA_MLDSAChain(t *testing.T) {
 	require.NoError(t, err)
 	fake, err := x509.ParseCertificate(fakeDER)
 	require.NoError(t, err)
+	_ = leafKey
+	require.NoError(t, err)
 	forgedDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, fake, leafKey.PublicKey(), otherKey)
 	require.NoError(t, err)
 	resp, err = reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -326,4 +335,83 @@ func TestWhitelist_SystemCA_MLDSAChain(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.False(t, resp.Decision)
+}
+
+// A subject bound through jwks_uris is decided by its bound keys only: while
+// they are unavailable a CA-valid certificate does not stand in for them.
+func TestWhitelist_JWKSURIs_BoundSubjectSkipsSystemCA(t *testing.T) {
+	rootPEM, leafDER, _, _, _ := mldsaChain(t)
+	srv := statusListServer(t, nil)
+	for _, entry := range []string{"x509_san_dns:verifier.example.com", "x509_san_dns:verifier*"} {
+		t.Run(entry, func(t *testing.T) {
+			reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+				Lists:                  map[string][]string{"verifiers": {entry}},
+				Actions:                map[string]string{"credential-verifier": "verifiers"},
+				TrustX509ViaSystemCA:   true,
+				AdditionalTrustedRoots: []string{string(rootPEM)},
+				JWKSURIs:               map[string]string{entry: srv.URL + "/missing.json"},
+				AllowHTTP:              true,
+			}))
+			require.Error(t, reg.Refresh(context.Background()))
+			resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
+				Subject:  authzen.Subject{ID: "x509_san_dns:verifier.example.com"},
+				Action:   &authzen.Action{Name: "credential-verifier"},
+				Resource: authzen.Resource{Type: "x5c", Key: []interface{}{base64.StdEncoding.EncodeToString(leafDER)}},
+			})
+			require.NoError(t, err)
+			assert.False(t, resp.Decision, "%v", resp.Context.Reason)
+			assert.Equal(t, authzen.EvaluationStatusError, resp.Context.Reason[authzen.ReasonKeyEvaluationStatus])
+		})
+	}
+}
+
+// With overlapping prefixes, a key of a loaded source is allowed, and a key
+// matching none of them is could-not-evaluate while another source is down.
+func TestWhitelist_JWKSURIs_OverlappingPrefixPartiallyLoaded(t *testing.T) {
+	keys := signerKeys(t)
+	srv := statusListServer(t, keys[:1])
+	cfg := WhitelistConfig{
+		Lists:   map[string][]string{"status-lists": {srv.URL + "/lists/*", srv.URL + "/lists/a/*"}},
+		Actions: map[string]string{"status-list-signer": "status-lists"},
+		JWKSURIs: map[string]string{
+			srv.URL + "/lists/*":   srv.URL + "/.well-known/jwks.json",
+			srv.URL + "/lists/a/*": srv.URL + "/missing.json",
+		},
+		AllowHTTP: true,
+	}
+	reg := NewWhitelistRegistry(WithWhitelistConfig(cfg))
+	require.Error(t, reg.Refresh(context.Background()))
+	subject := srv.URL + "/lists/a/1"
+
+	resp, err := reg.Evaluate(context.Background(), statusListSignerReq(subject, "jwk", keys[0].jwk))
+	require.NoError(t, err)
+	assert.True(t, resp.Decision, "%v", resp.Context.Reason)
+
+	resp, err = reg.Evaluate(context.Background(), statusListSignerReq(subject, "jwk", keys[1].jwk))
+	require.NoError(t, err)
+	assert.False(t, resp.Decision)
+	assert.Equal(t, authzen.EvaluationStatusError, resp.Context.Reason[authzen.ReasonKeyEvaluationStatus])
+}
+
+// A prefix ending in "/" matches only below that path or host, so neither a
+// sibling path nor a look-alike host is admitted, with or without keys.
+func TestMatchesList_PrefixBoundaries(t *testing.T) {
+	r := NewWhitelistRegistry()
+	cases := []struct {
+		entry, subject string
+		want           bool
+	}{
+		{"https://lists.example.org/lists/*", "https://lists.example.org/lists/3f9c", true},
+		{"https://lists.example.org/lists/*", "https://lists.example.org/lists", true},
+		{"https://lists.example.org/lists/*", "https://lists.example.org/lists-evil/1", false},
+		{"https://lists.example.org/*", "https://lists.example.org/lists/1", true},
+		{"https://lists.example.org/*", "https://lists.example.org.attacker.test/1", false},
+		{"https://lists.example.org/*", "https://lists.example.org.attacker.test", false},
+		// Without a "/" before the *, the prefix is a plain string prefix.
+		{"https://lists.example.org/lists*", "https://lists.example.org/lists-a/1", true},
+		{"https://trusted-domain.example.com/*", "https://trusted-domain.example.com/issuer", true},
+	}
+	for _, c := range cases {
+		assert.Equal(t, c.want, r.matchesList(c.subject, []string{c.entry}), "%s vs %s", c.entry, c.subject)
+	}
 }

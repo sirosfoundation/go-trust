@@ -162,6 +162,32 @@ registries:
 	}
 }
 
+func TestLoadConfigWhitelistJWKSURIs(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	configContent := `
+registries:
+  whitelist:
+    enabled: true
+    lists:
+      status-lists:
+        - https://lists.example.org/lists/*
+    actions:
+      status-list-signer: status-lists
+    jwks_uris:
+      "https://lists.example.org/lists/*": https://lists.example.org/.well-known/jwks.json
+`
+	if err := os.WriteFile(configPath, []byte(configContent), 0644); err != nil {
+		t.Fatalf("Failed to write config file: %v", err)
+	}
+	cfg, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if got := cfg.Registries.Whitelist.JWKSURIs["https://lists.example.org/lists/*"]; got != "https://lists.example.org/.well-known/jwks.json" {
+		t.Fatalf("jwks_uris dropped during YAML parsing: %v", cfg.Registries.Whitelist.JWKSURIs)
+	}
+}
+
 func TestLoadConfigDIDLocalRegistry(t *testing.T) {
 	// Regression test: config is decoded with a non-strict yaml.Unmarshal, so
 	// a wrong or stale key on DIDLocal leaves the field nil and the registry

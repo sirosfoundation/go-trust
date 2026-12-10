@@ -299,3 +299,12 @@ func TestCompositeNonPositiveTimeoutUsesDefault(t *testing.T) {
 		}
 	}
 }
+
+// jwks_uris given inline reaches the whitelist registry.
+func TestInlineWhitelistConfig_JWKSURIs(t *testing.T) {
+	uris := map[string]string{"https://lists.example.org/lists/*": "https://lists.example.org/.well-known/jwks.json"}
+	got := inlineWhitelistConfig(&config.WhitelistRegistryConfig{JWKSURIs: uris})
+	if len(got.JWKSURIs) != 1 || got.JWKSURIs["https://lists.example.org/lists/*"] != uris["https://lists.example.org/lists/*"] {
+		t.Fatalf("JWKSURIs not forwarded: %v", got.JWKSURIs)
+	}
+}

@@ -497,16 +497,7 @@ func configureRegistriesFromConfig(cfg *config.Config, registryMgr *registry.Reg
 				static.WithWhitelistName(name),
 				static.WithWhitelistDescription(desc),
 				static.WithWhitelistCryptoExt(cryptoExt),
-				static.WithWhitelistConfig(static.WhitelistConfig{
-					Lists:                  wlCfg.Lists,
-					Actions:                wlCfg.Actions,
-					Issuers:                wlCfg.Issuers,
-					Verifiers:              wlCfg.Verifiers,
-					TrustedSubjects:        wlCfg.TrustedSubjects,
-					AllowHTTP:              wlCfg.AllowHTTP,
-					TrustX509ViaSystemCA:   wlCfg.TrustX509ViaSystemCA,
-					AdditionalTrustedRoots: wlCfg.AdditionalTrustedRoots,
-				}),
+				static.WithWhitelistConfig(inlineWhitelistConfig(wlCfg)),
 			)
 		}
 
@@ -1557,4 +1548,20 @@ func etsiTSLConfig(etsiCfg *config.ETSIRegistryConfig, cryptoExt *gocryptoutil.E
 		tslConfig.Description = "ETSI TS 119612 Trust Status List Registry"
 	}
 	return tslConfig
+}
+
+// inlineWhitelistConfig is the whitelist registry configuration given inline
+// in the server configuration (no config_file).
+func inlineWhitelistConfig(wlCfg *config.WhitelistRegistryConfig) static.WhitelistConfig {
+	return static.WhitelistConfig{
+		Lists:                  wlCfg.Lists,
+		Actions:                wlCfg.Actions,
+		Issuers:                wlCfg.Issuers,
+		Verifiers:              wlCfg.Verifiers,
+		TrustedSubjects:        wlCfg.TrustedSubjects,
+		AllowHTTP:              wlCfg.AllowHTTP,
+		TrustX509ViaSystemCA:   wlCfg.TrustX509ViaSystemCA,
+		AdditionalTrustedRoots: wlCfg.AdditionalTrustedRoots,
+		JWKSURIs:               wlCfg.JWKSURIs,
+	}
 }

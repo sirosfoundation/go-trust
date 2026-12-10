@@ -251,6 +251,9 @@ type WhitelistRegistryConfig struct {
 	// into TrustX509ViaSystemCA's chain-validation pool - see
 	// pkg/registry/static.WhitelistConfig.AdditionalTrustedRoots.
 	AdditionalTrustedRoots []string `yaml:"additional_trusted_roots,omitempty"`
+	// JWKSURIs maps a list entry, exact or prefix, to the JWKS URL its keys
+	// come from - see pkg/registry/static.WhitelistConfig.JWKSURIs.
+	JWKSURIs map[string]string `yaml:"jwks_uris,omitempty"`
 }
 
 // StaticRegistryConfig contains static (always/never trusted) registry configuration.
