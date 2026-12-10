@@ -4,6 +4,13 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.32.0:start -->
+## [v0.32.0] - 2026-12-05
+
+### Added
+- Intended use binding enforcement: the verifier's requested `intended_use_id` is now validated against the WRPRC's `intended_use_id` claim (TS 119 475 V1.2.1 Table 9). When `strict_entitlement_check` is enabled, mismatches are denied; otherwise they're allowed but reported in `reason.intended_use_warnings` for wallet-side policy enforcement. The `intended_use_id` is also surfaced in `wrprc` trust metadata. (#284)
+<!-- release-notes:v0.32.0:end -->
+
 <!-- release-notes:v0.31.1:start -->
 ## [v0.31.1] - 2026-12-05
 
