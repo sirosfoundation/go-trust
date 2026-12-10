@@ -4,6 +4,20 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.34.0:start -->
+## [v0.34.0] - 2026-12-10
+
+### Added
+- Whitelist entries can now bind signing keys via `jwks_uris` configuration, enabling runtime-generated status lists and other dynamic subjects to be whitelisted with their signer keys. Prefix entries (`https://lists.example.org/lists/*`) fetch keys at refresh and apply them to all subjects under the prefix that lack their own keys; exact entries use the JWKS URL in place of metadata discovery. Supports P-384, Ed25519, Ed448, and ML-DSA-44/65/87 keys as `jwk`, and all except Ed448 as `x5c`. (#290)
+
+### Fixed
+- Prefix matching in whitelists now correctly requires a trailing `/` to match only that path or below, preventing `https://h/lists/*` from admitting `https://h/lists-evil/1` and `https://h/*` from admitting `https://h.attacker.test`. (#290)
+
+### Changed
+- Updated `go-cryptoutil` to v0.9.1 for improved PKCS#11 error handling. (#289)
+- Updated `g119612` to v0.8.7, which fixes XAdES to sign with the hash matching the ECDSA curve and writes the TSL sequence number. (#291)
+<!-- release-notes:v0.34.0:end -->
+
 <!-- release-notes:v0.33.0:start -->
 ## [v0.33.0] - 2026-12-09
 
