@@ -1630,7 +1630,12 @@ func (r *WhitelistRegistry) refreshEntity(ctx context.Context, norm, entity stri
 
 	r.mu.RLock()
 	src, gen, cfgErr := r.jwksURIs[norm], r.sourceGen[norm], r.jwksURIErrs[norm]
+	current := r.configured(norm, entity)
 	r.mu.RUnlock()
+	if !current {
+		// The configuration changed while this refresh was queued.
+		return nil
+	}
 
 	var (
 		keys  []crypto.PublicKey
@@ -1702,6 +1707,19 @@ func (r *WhitelistRegistry) refreshEntity(ctx context.Context, norm, entity stri
 		}
 	}
 	return nil
+}
+
+// configured reports whether entity is still a fetchable list entry with the
+// cache key norm. The caller holds r.mu.
+func (r *WhitelistRegistry) configured(norm, entity string) bool {
+	for _, entries := range r.resolvedLists {
+		for _, entry := range entries {
+			if entry == entity && entryKey(entry) == norm && r.fetchable(entry) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // retryableFetchError reports whether a failed fetch is worth retrying soon:

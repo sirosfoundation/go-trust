@@ -670,3 +670,41 @@ func TestWhitelist_JWKSURIs_RemovingInvalidBindingClearsError(t *testing.T) {
 	assert.False(t, resp.Decision)
 	assert.Nil(t, resp.Context.Reason[authzen.ReasonKeyEvaluationStatus], "%v", resp.Context.Reason)
 }
+
+// A refresh target taken before a configuration change is not fetched once
+// the change removed it: the removed exact entry's keys (found by discovery)
+// do not stand in for the prefix binding that still admits the subject.
+func TestWhitelist_JWKSURIs_QueuedTargetRevalidated(t *testing.T) {
+	keys := signerKeys(t)
+	srv := jwksServer(t, map[string][]signerKey{
+		"/prefix.json":                       keys[:1],
+		"/fixed.json":                        keys[1:2],
+		"/lists/fixed/.well-known/jwks.json": keys[1:2],
+	}, nil, nil)
+	fixed := srv.URL + "/lists/fixed"
+	config := func(withFixed bool) WhitelistConfig {
+		cfg := prefixConfig(srv.URL)
+		cfg.JWKSURIs[srv.URL+"/lists/*"] = srv.URL + "/prefix.json"
+		if withFixed {
+			cfg.Lists["status-lists"] = append(cfg.Lists["status-lists"], fixed)
+			cfg.JWKSURIs[fixed] = srv.URL + "/fixed.json"
+		}
+		return cfg
+	}
+	reg := NewWhitelistRegistry(WithWhitelistConfig(config(true)))
+	require.NoError(t, reg.Refresh(context.Background()))
+
+	// A refresh snapshotted the exact entry as a target, then the exact
+	// entry and its binding were removed before the target was fetched.
+	stale := map[string]string{entryKey(fixed): fixed}
+	reg.SetConfig(config(false))
+	require.NoError(t, reg.Refresh(context.Background()))
+	reg.refreshEntities(context.Background(), stale, false)
+
+	resp, err := reg.Evaluate(context.Background(), statusListSignerReq(fixed, "jwk", keys[1].jwk))
+	require.NoError(t, err)
+	assert.False(t, resp.Decision, "removed exact entry's key accepted")
+	resp, err = reg.Evaluate(context.Background(), statusListSignerReq(fixed, "jwk", keys[0].jwk))
+	require.NoError(t, err)
+	assert.True(t, resp.Decision, "%v", resp.Context.Reason)
+}
