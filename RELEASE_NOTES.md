@@ -4,6 +4,19 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.34.1:start -->
+## [v0.34.1] - 2026-12-15
+
+### Added
+- JWS signature verification now supports EdDSA (RFC 8037), Ed25519 and Ed448 (RFC 9864), and ML-DSA-44, ML-DSA-65 and ML-DSA-87 (RFC 9964) algorithms, enabling post-quantum and modern elliptic curve signatures (#296)
+
+### Fixed
+- `JWSAlgHash` no longer defaults to SHA-512 for unrecognized algorithm names, returning 0 instead to avoid incorrect hash selection (#296)
+
+### Security
+- Upgraded to Go 1.27.5 and golang.org/x/net v0.64.0 to address vulnerabilities GO-2026-7038, GO-2026-7049, GO-2026-7051 and GO-2026-7052 (#297)
+<!-- release-notes:v0.34.1:end -->
+
 <!-- release-notes:v0.34.0:start -->
 ## [v0.34.0] - 2026-12-10
 
