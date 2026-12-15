@@ -15,6 +15,9 @@
 
 ### Security
 - Upgraded to Go 1.27.5 and golang.org/x/net v0.64.0 to address vulnerabilities GO-2026-7038, GO-2026-7049, GO-2026-7051 and GO-2026-7052 (#297)
+
+### Changed
+- g119612 v0.8.8 (ECDSA key-file signing for trust lists; publish fails instead of writing an unsigned list) and go-cryptoutil v0.10.0 (#296)
 <!-- release-notes:v0.34.1:end -->
 
 <!-- release-notes:v0.34.0:start -->
