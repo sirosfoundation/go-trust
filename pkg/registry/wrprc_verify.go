@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
@@ -14,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sirosfoundation/go-cryptoutil/ed448"
 	"github.com/sirosfoundation/go-trust/pkg/registry/rpcert"
 
 	// Import hash implementations so crypto.SHA256 etc. are available via .New().
@@ -251,11 +254,12 @@ func ParseJWSX5CChain(x5c []string) (*x509.Certificate, *x509.CertPool, error) {
 	return leaf, intermediates, nil
 }
 
-// VerifyJWSSignature verifies a JWS signature per RFC 7518 — the shared
-// implementation the WRPRC verifier and the lote JWS verification both use.
-// The algorithm set is the RSA and ECDSA families registrars actually use per
-// TS 119 182-1. HMAC algorithms are absent on purpose: a symmetric MAC has no
-// place in a chain-anchored certificate.
+// VerifyJWSSignature verifies a JWS signature — the shared implementation the
+// WRPRC verifier and the lote JWS verification both use. Algorithms: RSA and
+// ECDSA (RFC 7518, the families registrars use per TS 119 182-1), EdDSA
+// (RFC 8037) and its fully specified forms Ed25519 and Ed448 (RFC 9864), and
+// ML-DSA-44/65/87 (RFC 9964). HMAC algorithms are absent on purpose: a
+// symmetric MAC has no place in a chain-anchored certificate.
 func VerifyJWSSignature(alg string, pub crypto.PublicKey, signingInput, sig []byte) error {
 	switch alg {
 	case "RS256", "RS384", "RS512":
@@ -313,19 +317,86 @@ func VerifyJWSSignature(alg string, pub crypto.PublicKey, signingInput, sig []by
 			return fmt.Errorf("ECDSA signature invalid")
 		}
 		return nil
+	case "EdDSA", "Ed25519", "Ed448":
+		return verifyEdDSA(alg, pub, signingInput, sig)
+	case "ML-DSA-44", "ML-DSA-65", "ML-DSA-87":
+		return verifyMLDSA(alg, pub, signingInput, sig)
 	default:
 		return fmt.Errorf("unsupported JWS algorithm %q", alg)
 	}
 }
 
-// JWSAlgHash maps a JWA algorithm name to its crypto.Hash (RFC 7518 §3).
+// verifyEdDSA verifies an EdDSA JWS signature. "EdDSA" (RFC 8037) takes its
+// curve from the key; "Ed25519" and "Ed448" (RFC 9864) fix it.
+func verifyEdDSA(alg string, pub crypto.PublicKey, signingInput, sig []byte) error {
+	switch k := pub.(type) {
+	case ed25519.PublicKey:
+		if alg == "Ed448" {
+			return fmt.Errorf("algorithm %s requires an Ed448 public key", alg)
+		}
+		if len(k) != ed25519.PublicKeySize || !ed25519.Verify(k, signingInput, sig) {
+			return fmt.Errorf("EdDSA signature invalid")
+		}
+		return nil
+	case ed448.PublicKey, *ed448.PublicKey:
+		if alg == "Ed25519" {
+			return fmt.Errorf("algorithm %s requires an Ed25519 public key", alg)
+		}
+		edKey, ok := k.(ed448.PublicKey)
+		if !ok {
+			p := k.(*ed448.PublicKey)
+			if p == nil {
+				return fmt.Errorf("algorithm %s requires an Ed448 public key", alg)
+			}
+			edKey = *p
+		}
+		if err := ed448.Verify(edKey, signingInput, sig); err != nil {
+			return fmt.Errorf("EdDSA signature invalid: %w", err)
+		}
+		return nil
+	default:
+		return fmt.Errorf("algorithm %s requires an Ed25519 or Ed448 public key", alg)
+	}
+}
+
+// verifyMLDSA verifies an ML-DSA JWS signature (RFC 9964): the parameter set
+// is fixed by the algorithm, and the context is empty.
+func verifyMLDSA(alg string, pub crypto.PublicKey, signingInput, sig []byte) error {
+	k, ok := pub.(*mldsa.PublicKey)
+	if !ok || k == nil {
+		return fmt.Errorf("algorithm %s requires an ML-DSA public key", alg)
+	}
+	var want mldsa.Parameters
+	switch alg {
+	case "ML-DSA-44":
+		want = mldsa.MLDSA44()
+	case "ML-DSA-65":
+		want = mldsa.MLDSA65()
+	default:
+		want = mldsa.MLDSA87()
+	}
+	if k.Parameters() != want {
+		return fmt.Errorf("algorithm %s requires an %s public key", alg, alg)
+	}
+	if err := mldsa.Verify(k, signingInput, sig, nil); err != nil {
+		return fmt.Errorf("ML-DSA signature invalid: %w", err)
+	}
+	return nil
+}
+
+// JWSAlgHash maps an RSA or ECDSA JWA algorithm name to its crypto.Hash
+// (RFC 7518 §3). Any other name, including algorithms that hash internally
+// (EdDSA, ML-DSA), returns 0, so a caller never hashes with a guessed
+// algorithm.
 func JWSAlgHash(alg string) crypto.Hash {
 	switch alg {
 	case "RS256", "PS256", "ES256":
 		return crypto.SHA256
 	case "RS384", "PS384", "ES384":
 		return crypto.SHA384
-	default: // RS512, PS512, ES512
+	case "RS512", "PS512", "ES512":
 		return crypto.SHA512
+	default:
+		return 0
 	}
 }
