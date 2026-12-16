@@ -4,6 +4,16 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.34.2:start -->
+## [v0.34.2] - 2026-12-16
+
+### Changed
+- Updated base Alpine image from 3.24 to 3.25 (#292)
+
+### Security
+- Updated g119612 to v0.8.9, which enforces that certificates read from PKCS#11 tokens must certify the signing key and ensures PKCS#11 key and module selection fails closed (#300)
+<!-- release-notes:v0.34.2:end -->
+
 <!-- release-notes:v0.34.1:start -->
 ## [v0.34.1] - 2026-12-15
 
