@@ -21,7 +21,7 @@ require (
 	github.com/moov-io/signedxml v1.2.3
 	github.com/multiformats/go-multibase v0.3.0
 	github.com/prometheus/client_golang v1.25.0
-	github.com/sirosfoundation/g119612 v0.8.8
+	github.com/sirosfoundation/g119612 v0.8.9
 	github.com/sirosfoundation/go-cryptoutil v0.10.0
 	github.com/sirosfoundation/go-cryptoutil/brainpool v0.10.0
 	github.com/sirosfoundation/go-cryptoutil/ecparams v0.7.2
@@ -115,6 +115,7 @@ require (
 	github.com/rs/zerolog v1.35.1 // indirect
 	github.com/russellhaering/goxmldsig v1.6.1 // indirect
 	github.com/scylladb/go-set v1.0.3-0.20200225121959-cc7b2070d91e // indirect
+	github.com/sirosfoundation/go-cryptoutil/pkcs11pool v0.12.0 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
 	github.com/thales-e-security/pool v0.0.2 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
