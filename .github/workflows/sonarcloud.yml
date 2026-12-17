@@ -44,7 +44,7 @@ jobs:
         run: go test -timeout 10m -coverprofile=coverage.out -covermode=atomic ./...
 
       - name: SonarCloud Scan
-        uses: SonarSource/sonarqube-scan-action@v8
+        uses: SonarSource/sonarqube-scan-action@v9
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
