@@ -70,18 +70,18 @@ func TestFreshness_IncludesFollowedLoTLs(t *testing.T) {
 	now := func() time.Time { return time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC) }
 
 	t.Run("earliest of parent, nested and LoTE", func(t *testing.T) {
-		r, err := New(Config{LoTLSources: []string{top("2026-11-01T00:00:00Z")}, Now: now})
+		r, err := New(Config{Revocation: revocationOff, LoTLSources: []string{top("2026-11-01T00:00:00Z")}, Now: now})
 		require.NoError(t, err)
 		assert.True(t, r.Freshness().NextUpdate.Equal(time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)),
 			"parent due before the child must not be hidden by the child's later date")
 	})
 	t.Run("nested LoTL earlier than parent", func(t *testing.T) {
-		r, err := New(Config{LoTLSources: []string{top("2027-03-01T00:00:00Z")}, Now: now})
+		r, err := New(Config{Revocation: revocationOff, LoTLSources: []string{top("2027-03-01T00:00:00Z")}, Now: now})
 		require.NoError(t, err)
 		assert.True(t, r.Freshness().NextUpdate.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)))
 	})
 	t.Run("undated parent is unknown", func(t *testing.T) {
-		r, err := New(Config{LoTLSources: []string{top("")}, Now: now})
+		r, err := New(Config{Revocation: revocationOff, LoTLSources: []string{top("")}, Now: now})
 		require.NoError(t, err)
 		assert.True(t, r.Freshness().NextUpdate.IsZero())
 	})
@@ -93,11 +93,11 @@ func TestFreshness_UnknownWithNationalRegisterFallback(t *testing.T) {
 	l.ListAndSchemeInformation.NextUpdate = "2027-06-01T00:00:00Z"
 	path := writeLoTE(t, dir, "l.json", l)
 
-	r, err := New(Config{Sources: []string{path}})
+	r, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 	assert.False(t, r.Freshness().NextUpdate.IsZero(), "without the fallback the LoTE date applies")
 
-	r, err = New(Config{Sources: []string{path}, RegisterClient: &stubRegisterClient{}})
+	r, err = New(Config{Revocation: revocationOff, Sources: []string{path}, RegisterClient: &stubRegisterClient{}})
 	require.NoError(t, err)
 	f := r.Freshness()
 	assert.True(t, f.NextUpdate.IsZero(), "register data has no freshness contract")
@@ -113,14 +113,14 @@ func TestFreshness_UnknownWhenPointerTargetFailsToLoad(t *testing.T) {
 	childPath := writeLoTE(t, dir, "child.json", child)
 
 	good := lotlWithPointers("2099-01-01T00:00:00Z", lotlPointer(childPath, etsi119602.LoTETypePIDProviders, "SE"))
-	r, err := New(Config{LoTLSources: []string{writeLoTL(t, dir, "good.json", good)}})
+	r, err := New(Config{Revocation: revocationOff, LoTLSources: []string{writeLoTL(t, dir, "good.json", good)}})
 	require.NoError(t, err)
 	assert.False(t, r.Freshness().NextUpdate.IsZero())
 
 	bad := lotlWithPointers("2099-01-01T00:00:00Z",
 		lotlPointer(childPath, etsi119602.LoTETypePIDProviders, "SE"),
 		lotlPointer(filepath.Join(dir, "missing.json"), etsi119602.LoTETypePIDProviders, "DE"))
-	r, err = New(Config{LoTLSources: []string{writeLoTL(t, dir, "bad.json", bad)}})
+	r, err = New(Config{Revocation: revocationOff, LoTLSources: []string{writeLoTL(t, dir, "bad.json", bad)}})
 	require.NoError(t, err)
 	assert.True(t, r.Freshness().NextUpdate.IsZero())
 }

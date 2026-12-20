@@ -47,8 +47,8 @@
 // AlwaysTrustedRegistry should NEVER be used in production environments as it
 // bypasses all trust evaluation. It exists solely for testing purposes.
 //
-// SystemCertPoolRegistry provides basic X.509 validation but does not check
-// certificate revocation (CRL/OCSP) or enforce specific trust frameworks.
+// SystemCertPoolRegistry provides basic X.509 validation and checks
+// certificate revocation (CRL, then OCSP), but enforces no trust framework.
 // For production deployments requiring higher assurance, consider using the
 // ETSI TSL registry or OpenID Federation registry instead.
 //

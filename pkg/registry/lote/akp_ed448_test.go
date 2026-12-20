@@ -43,7 +43,7 @@ func TestEvaluate_AKPAndEd448JWKMatch(t *testing.T) {
 	sdi := &lote.TrustedEntitiesList[0].TrustedEntityServices[0].ServiceInformation.ServiceDigitalIdentity
 	sdi.PublicKeyValues = []map[string]any{akp[0], ed448}
 
-	reg, err := New(Config{Sources: []string{writeLoTE(t, t.TempDir(), "lote.json", lote)}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{writeLoTE(t, t.TempDir(), "lote.json", lote)}})
 	require.NoError(t, err)
 
 	req44 := map[string]any{"kty": "AKP", "alg": akp[0]["alg"], "pub": akp[0]["pub"]}

@@ -5,7 +5,17 @@ on the validated path are revoked. It checks every certificate except the
 trust anchor that ends the path. A trust anchor is trusted directly, and the
 way to revoke one is to remove it from the trusted list.
 
-The registries that check revocation are `mdociaca`, `vical` and `mdocrical`.
+The registries that check revocation are `mdociaca`, `vical`, `mdocrical`,
+`etsi`, `lote`, `whitelist` and `systemcertpool`. The `whitelist` registry
+checks only chains it validates to the system or additional trusted roots: a
+certificate pinned by `x509_hash` is a trust anchor in its own right.
+
+The `fidomds3` registry is not covered. It takes authenticator revocation
+from the FIDO Metadata Service status reports, and FIDO attestation
+certificates do not normally name a CRL or OCSP responder.
+
+The `etsi` registry and the `whitelist` registry configured on the command
+line (without a configuration file) always check in `fail` mode.
 
 ## Modes
 

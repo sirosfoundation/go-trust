@@ -153,6 +153,12 @@ type SystemCertPoolRegistryConfig struct {
 	Enabled     bool   `yaml:"enabled"`
 	Name        string `yaml:"name,omitempty"`
 	Description string `yaml:"description,omitempty"`
+	// RevocationMode is how the certificates on a validated path are
+	// checked for revocation, through their CRL distribution points and
+	// OCSP responders: "fail" (the default, also when absent) denies a
+	// revoked certificate and one whose status cannot be determined, "warn"
+	// allows both and reports them, "off" does not check.
+	RevocationMode string `yaml:"revocation_mode,omitempty"`
 }
 
 // CompositeRegistryConfig combines other configured registries with boolean
@@ -223,6 +229,12 @@ type ETSIRegistryConfig struct {
 	// (accept, with a wrprc_status_warning in the response). A revoked or
 	// suspended WRPRC is refused either way.
 	WRPRCStatusUndetermined string `yaml:"wrprc_status_undetermined,omitempty"`
+	// RevocationMode is how the certificates on a validated path are
+	// checked for revocation, through their CRL distribution points and
+	// OCSP responders: "fail" (the default, also when absent) denies a
+	// revoked certificate and one whose status cannot be determined, "warn"
+	// allows both and reports them, "off" does not check.
+	RevocationMode string `yaml:"revocation_mode,omitempty"`
 }
 
 // WhitelistRegistryConfig contains whitelist registry configuration.
@@ -230,8 +242,14 @@ type WhitelistRegistryConfig struct {
 	Enabled     bool   `yaml:"enabled"`
 	Name        string `yaml:"name"`
 	Description string `yaml:"description"`
-	ConfigFile  string `yaml:"config_file,omitempty"`
-	WatchFile   bool   `yaml:"watch_file"`
+	// RevocationMode is how the certificates on a validated path are
+	// checked for revocation, through their CRL distribution points and
+	// OCSP responders: "fail" (the default, also when absent) denies a
+	// revoked certificate and one whose status cannot be determined, "warn"
+	// allows both and reports them, "off" does not check.
+	RevocationMode string `yaml:"revocation_mode,omitempty"`
+	ConfigFile     string `yaml:"config_file,omitempty"`
+	WatchFile      bool   `yaml:"watch_file"`
 	// Named lists (new format)
 	Lists   map[string][]string `yaml:"lists,omitempty"`
 	Actions map[string]string   `yaml:"actions,omitempty"`
@@ -461,6 +479,12 @@ type LoTERegistryConfig struct {
 	// (accept, with a wrprc_status_warning in the response). A revoked or
 	// suspended WRPRC is refused either way.
 	WRPRCStatusUndetermined string `yaml:"wrprc_status_undetermined,omitempty"`
+	// RevocationMode is how the certificates on a validated path are
+	// checked for revocation, through their CRL distribution points and
+	// OCSP responders: "fail" (the default, also when absent) denies a
+	// revoked certificate and one whose status cannot be determined, "warn"
+	// allows both and reports them, "off" does not check.
+	RevocationMode string `yaml:"revocation_mode,omitempty"`
 	// RequireRole denies requests, for directly listed entities as well as
 	// CA-anchored chains, without a role that resolves to LoTE types.
 	RequireRole bool `yaml:"require_role,omitempty"`
@@ -978,6 +1002,26 @@ func (c *Config) Validate() error {
 	if r := c.Registries.VICAL; r != nil && r.Enabled {
 		if _, err := registry.ParseRevocationMode(r.RevocationMode); err != nil {
 			return fmt.Errorf("vical registry: %w", err)
+		}
+	}
+	if r := c.Registries.ETSI; r != nil && r.Enabled {
+		if _, err := registry.ParseRevocationMode(r.RevocationMode); err != nil {
+			return fmt.Errorf("etsi registry: %w", err)
+		}
+	}
+	if r := c.Registries.LoTE; r != nil && r.Enabled {
+		if _, err := registry.ParseRevocationMode(r.RevocationMode); err != nil {
+			return fmt.Errorf("lote registry: %w", err)
+		}
+	}
+	if r := c.Registries.Whitelist; r != nil && r.Enabled {
+		if _, err := registry.ParseRevocationMode(r.RevocationMode); err != nil {
+			return fmt.Errorf("whitelist registry: %w", err)
+		}
+	}
+	if r := c.Registries.SystemCertPool; r != nil && r.Enabled {
+		if _, err := registry.ParseRevocationMode(r.RevocationMode); err != nil {
+			return fmt.Errorf("systemcertpool registry: %w", err)
 		}
 	}
 
