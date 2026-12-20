@@ -43,6 +43,7 @@ func TestEvaluate_VerifierIDs(t *testing.T) {
 	mock := newMockRicalServer(t, body)
 	defer mock.Close()
 	reg, err := New(&Config{
+		Revocation:       revocationOff,
 		RicalProviderURL: mock.URL(), RicalRootCertificatePEM: certPEM(ricalRoot),
 		AllowHTTP: true, AllowPrivateIPs: true,
 	})

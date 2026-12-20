@@ -153,6 +153,7 @@ func TestEvaluate_EnforcesTrustConstraints(t *testing.T) {
 		mock := newMockRicalServer(t, buildSignedRical(t, rical, signerCert, signerKey))
 		defer mock.Close()
 		reg, err := New(&Config{
+			Revocation:       revocationOff,
 			RicalProviderURL: mock.URL(), RicalRootCertificatePEM: certPEM(ricalRoot),
 			AllowHTTP: true, AllowPrivateIPs: true, IgnoreTrustConstraints: ignore,
 		})
@@ -228,6 +229,7 @@ func TestEvaluate_GoverningEntryFollowsVerifiedPath(t *testing.T) {
 	mock := newMockRicalServer(t, buildSignedRical(t, rical, signerCert, signerKey))
 	defer mock.Close()
 	reg, err := New(&Config{
+		Revocation:       revocationOff,
 		RicalProviderURL: mock.URL(), RicalRootCertificatePEM: certPEM(ricalRoot),
 		AllowHTTP: true, AllowPrivateIPs: true,
 	})

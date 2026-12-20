@@ -218,6 +218,7 @@ func TestNew_CustomConfig(t *testing.T) {
 
 func TestRegistry_Info(t *testing.T) {
 	reg, _ := New(&Config{
+		Revocation:  revocationOff,
 		Name:        "test-registry",
 		Description: "Test description",
 	})
@@ -233,7 +234,7 @@ func TestRegistry_Info(t *testing.T) {
 }
 
 func TestRegistry_SupportedResourceTypes(t *testing.T) {
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	types := reg.SupportedResourceTypes()
 
@@ -243,7 +244,7 @@ func TestRegistry_SupportedResourceTypes(t *testing.T) {
 }
 
 func TestRegistry_SupportsResolutionOnly(t *testing.T) {
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	if reg.SupportsResolutionOnly() {
 		t.Error("SupportsResolutionOnly() should return false")
@@ -251,7 +252,7 @@ func TestRegistry_SupportsResolutionOnly(t *testing.T) {
 }
 
 func TestRegistry_Healthy(t *testing.T) {
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	if !reg.Healthy() {
 		t.Error("Healthy() should return true")
@@ -269,7 +270,7 @@ func TestRegistry_Evaluate_ValidChain(t *testing.T) {
 	mock := newMockIssuerServer(t, []*x509.Certificate{iaca})
 	defer mock.Close()
 
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	req := &authzen.EvaluationRequest{
 		Subject: authzen.Subject{
@@ -308,7 +309,7 @@ func TestRegistry_Evaluate_SelfSignedIACA(t *testing.T) {
 	mock := newMockIssuerServer(t, []*x509.Certificate{iaca})
 	defer mock.Close()
 
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	req := &authzen.EvaluationRequest{
 		Subject: authzen.Subject{
@@ -338,7 +339,7 @@ func TestRegistry_Evaluate_UntrustedCert(t *testing.T) {
 	mock := newMockIssuerServer(t, []*x509.Certificate{iaca})
 	defer mock.Close()
 
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	req := &authzen.EvaluationRequest{
 		Subject: authzen.Subject{
@@ -368,6 +369,7 @@ func TestRegistry_Evaluate_IssuerAllowlist_Blocked(t *testing.T) {
 	defer mock.Close()
 
 	reg, _ := New(&Config{
+		Revocation:      revocationOff,
 		IssuerAllowlist: []string{"https://other-issuer.example.com"},
 		AllowPrivateIPs: true,
 		AllowHTTP:       true,
@@ -407,6 +409,7 @@ func TestRegistry_Evaluate_IssuerAllowlist_Allowed(t *testing.T) {
 	defer mock.Close()
 
 	reg, _ := New(&Config{
+		Revocation:      revocationOff,
 		IssuerAllowlist: []string{mock.URL()},
 		AllowPrivateIPs: true,
 		AllowHTTP:       true,
@@ -439,7 +442,7 @@ func TestRegistry_Evaluate_EmptyChain(t *testing.T) {
 	mock := newMockIssuerServer(t, []*x509.Certificate{iaca})
 	defer mock.Close()
 
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	req := &authzen.EvaluationRequest{
 		Subject: authzen.Subject{
@@ -469,7 +472,7 @@ func TestRegistry_Evaluate_NoMdocIacasURI(t *testing.T) {
 	mock.metadata.MdocIacasURI = ""
 	defer mock.Close()
 
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	req := &authzen.EvaluationRequest{
 		Subject: authzen.Subject{
@@ -499,7 +502,7 @@ func TestRegistry_Evaluate_MetadataFetchError(t *testing.T) {
 	mock.failMetadata = true
 	defer mock.Close()
 
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	req := &authzen.EvaluationRequest{
 		Subject: authzen.Subject{
@@ -529,7 +532,7 @@ func TestRegistry_Evaluate_IACFetchError(t *testing.T) {
 	mock.failIacas = true
 	defer mock.Close()
 
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	req := &authzen.EvaluationRequest{
 		Subject: authzen.Subject{
@@ -558,7 +561,7 @@ func TestRegistry_Evaluate_InvalidCertBase64(t *testing.T) {
 	mock := newMockIssuerServer(t, []*x509.Certificate{iaca})
 	defer mock.Close()
 
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	req := &authzen.EvaluationRequest{
 		Subject: authzen.Subject{
@@ -587,7 +590,7 @@ func TestRegistry_Evaluate_NilKey(t *testing.T) {
 	mock := newMockIssuerServer(t, []*x509.Certificate{iaca})
 	defer mock.Close()
 
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	req := &authzen.EvaluationRequest{
 		Subject: authzen.Subject{
@@ -611,7 +614,7 @@ func TestRegistry_Evaluate_NilKey(t *testing.T) {
 }
 
 func TestRegistry_Evaluate_MissingIssuerURL(t *testing.T) {
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	req := &authzen.EvaluationRequest{
 		Subject: authzen.Subject{
@@ -651,6 +654,7 @@ func TestRegistry_Caching(t *testing.T) {
 	defer mock.Close()
 
 	reg, _ := New(&Config{
+		Revocation:      revocationOff,
 		CacheTTL:        5 * time.Minute,
 		AllowPrivateIPs: true,
 		AllowHTTP:       true,
@@ -694,7 +698,7 @@ func TestRegistry_Refresh_ClearsCache(t *testing.T) {
 	mock := newMockIssuerServer(t, []*x509.Certificate{iaca})
 	defer mock.Close()
 
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	req := &authzen.EvaluationRequest{
 		Subject: authzen.Subject{
@@ -745,7 +749,7 @@ func TestRegistry_Evaluate_MultipleIACAs(t *testing.T) {
 	mock := newMockIssuerServer(t, []*x509.Certificate{iaca1, iaca2})
 	defer mock.Close()
 
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	req := &authzen.EvaluationRequest{
 		Subject: authzen.Subject{
@@ -786,6 +790,7 @@ func TestRegistry_Evaluate_TrailingSlashNormalization(t *testing.T) {
 
 	// Allowlist with trailing slash
 	reg, _ := New(&Config{
+		Revocation:      revocationOff,
 		IssuerAllowlist: []string{mock.URL() + "/"},
 		AllowPrivateIPs: true,
 		AllowHTTP:       true,
@@ -819,7 +824,7 @@ func TestRegistry_Evaluate_NonStringElementInChain(t *testing.T) {
 	mock := newMockIssuerServer(t, []*x509.Certificate{iaca})
 	defer mock.Close()
 
-	reg, _ := New(&Config{AllowPrivateIPs: true, AllowHTTP: true})
+	reg, _ := New(&Config{Revocation: revocationOff, AllowPrivateIPs: true, AllowHTTP: true})
 
 	// Include a non-string element in the chain
 	req := &authzen.EvaluationRequest{

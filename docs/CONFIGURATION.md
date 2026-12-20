@@ -258,6 +258,7 @@ mDOC IACA registry
 | `registries.mdociaca.issuer_allowlist` | — | string list |  |
 | `registries.mdociaca.cache_ttl` | — | string |  |
 | `registries.mdociaca.http_timeout` | — | string |  |
+| `registries.mdociaca.revocation_mode` | — | string | RevocationMode is how the certificates on a validated path are checked for revocation, through their CRL distribution points and OCSP responders: "fail" (the default, also when absent) denies a revoked certificate and one whose status cannot be determined, "warn" allows both and reports them, "off" does not check. |
 
 ## registries.mdocrical
 
@@ -273,6 +274,7 @@ mDOC RICAL registry (reader authentication trust)
 | `registries.mdocrical.cache_ttl` | — | string |  |
 | `registries.mdocrical.http_timeout` | — | string |  |
 | `registries.mdocrical.ignore_trust_constraints` | — | boolean | IgnoreTrustConstraints treats any present RICAL trust constraint as satisfied (the behaviour before they were enforced). Not compliant with ISO/IEC 18013-5 F.3.2.6; off by default. |
+| `registries.mdocrical.revocation_mode` | — | string | RevocationMode is how the certificates on a validated path are checked for revocation, through their CRL distribution points and OCSP responders: "fail" (the default, also when absent) denies a revoked certificate and one whose status cannot be determined, "warn" allows both and reports them, "off" does not check. |
 
 ## registries.vical
 
@@ -287,6 +289,7 @@ VICAL registry (issuer authentication trust)
 | `registries.vical.vical_root_certificate_pem` | — | string |  |
 | `registries.vical.cache_ttl` | — | string |  |
 | `registries.vical.http_timeout` | — | string |  |
+| `registries.vical.revocation_mode` | — | string | RevocationMode is how the certificates on a validated path are checked for revocation, through their CRL distribution points and OCSP responders: "fail" (the default, also when absent) denies a revoked certificate and one whose status cannot be determined, "warn" allows both and reports them, "off" does not check. |
 
 ## registries.fidomds3
 

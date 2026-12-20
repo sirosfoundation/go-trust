@@ -167,7 +167,7 @@ func TestNew_RequiresProviderURLAndRoot(t *testing.T) {
 	if _, err := New(&Config{}); err == nil {
 		t.Fatal("expected error for missing RicalProviderURL")
 	}
-	if _, err := New(&Config{RicalProviderURL: "https://example.com/rical"}); err == nil {
+	if _, err := New(&Config{Revocation: revocationOff, RicalProviderURL: "https://example.com/rical"}); err == nil {
 		t.Fatal("expected error for missing RicalRootCertificatePEM")
 	}
 }
@@ -198,6 +198,7 @@ func TestEvaluate_TrustedReaderChain(t *testing.T) {
 	defer mock.Close()
 
 	reg, err := New(&Config{
+		Revocation:              revocationOff,
 		RicalProviderURL:        mock.URL(),
 		RicalRootCertificatePEM: certPEM(ricalRoot),
 		AllowHTTP:               true,
@@ -253,6 +254,7 @@ func TestEvaluate_UntrustedReaderChain(t *testing.T) {
 	defer mock.Close()
 
 	reg, err := New(&Config{
+		Revocation:              revocationOff,
 		RicalProviderURL:        mock.URL(),
 		RicalRootCertificatePEM: certPEM(ricalRoot),
 		AllowHTTP:               true,
@@ -313,6 +315,7 @@ func TestEvaluate_TrustedReaderChainOmittingRoot(t *testing.T) {
 	defer mock.Close()
 
 	reg, err := New(&Config{
+		Revocation:              revocationOff,
 		RicalProviderURL:        mock.URL(),
 		RicalRootCertificatePEM: certPEM(ricalRoot),
 		AllowHTTP:               true,
@@ -378,6 +381,7 @@ func TestEvaluate_TrustedDespiteMissingIsTrustAnchor(t *testing.T) {
 	defer mock.Close()
 
 	reg, err := New(&Config{
+		Revocation:              revocationOff,
 		RicalProviderURL:        mock.URL(),
 		RicalRootCertificatePEM: certPEM(ricalRoot),
 		AllowHTTP:               true,
@@ -437,6 +441,7 @@ func TestEvaluate_SkipsUnparseableCertificateInfoEntry(t *testing.T) {
 	defer mock.Close()
 
 	reg, err := New(&Config{
+		Revocation:              revocationOff,
 		RicalProviderURL:        mock.URL(),
 		RicalRootCertificatePEM: certPEM(ricalRoot),
 		AllowHTTP:               true,
@@ -501,6 +506,7 @@ func TestEvaluate_NonCACertificateInfoNotUsedAsRoot(t *testing.T) {
 	defer mock.Close()
 
 	reg, err := New(&Config{
+		Revocation:              revocationOff,
 		RicalProviderURL:        mock.URL(),
 		RicalRootCertificatePEM: certPEM(ricalRoot),
 		AllowHTTP:               true,
@@ -549,6 +555,7 @@ func TestEvaluate_RicalSignedByWrongRoot(t *testing.T) {
 	defer mock.Close()
 
 	reg, err := New(&Config{
+		Revocation:              revocationOff,
 		RicalProviderURL:        mock.URL(),
 		RicalRootCertificatePEM: certPEM(ricalRoot), // the REAL root, not rogueRoot
 		AllowHTTP:               true,
@@ -591,6 +598,7 @@ func TestRefresh_ClearsCache(t *testing.T) {
 	defer mock.Close()
 
 	reg, err := New(&Config{
+		Revocation:              revocationOff,
 		RicalProviderURL:        mock.URL(),
 		RicalRootCertificatePEM: certPEM(ricalRoot),
 		AllowHTTP:               true,

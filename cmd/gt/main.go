@@ -775,6 +775,18 @@ func configureRegistriesFromConfig(cfg *config.Config, registryMgr *registry.Reg
 			logging.F("sources", len(loteCfg.Sources)))
 	}
 
+	// One revocation checker for every chain-validating registry, so a CRL
+	// is fetched once however many registries check certificates it covers.
+	revocationChecker := registry.NewX509RevocationChecker(registry.X509RevocationCheckerConfig{CryptoExt: cryptoExt})
+	revocationSettings := func(name, mode string) registry.RevocationSettings {
+		m, err := registry.ParseRevocationMode(mode)
+		if err != nil {
+			logger.Fatal("Invalid revocation_mode", logging.F("registry", name), logging.F("error", err.Error()))
+		}
+		logger.Info("Revocation checking", logging.F("registry", name), logging.F("revocation_mode", string(m)))
+		return registry.RevocationSettings{Mode: m, Checker: revocationChecker}
+	}
+
 	// Configure mDOC IACA registry from config
 	if cfg.Registries.MDOCIACA != nil && cfg.Registries.MDOCIACA.Enabled {
 		logger.Info("Configuring mDOC IACA registry from config file")
@@ -785,6 +797,7 @@ func configureRegistriesFromConfig(cfg *config.Config, registryMgr *registry.Reg
 			Description:     mdocCfg.Description,
 			IssuerAllowlist: mdocCfg.IssuerAllowlist,
 			CryptoExt:       cryptoExt,
+			Revocation:      revocationSettings("mdociaca", mdocCfg.RevocationMode),
 		}
 
 		// Parse CacheTTL if provided
@@ -858,6 +871,7 @@ func configureRegistriesFromConfig(cfg *config.Config, registryMgr *registry.Reg
 			RicalRootCertificatePEM: ricalCfg.RicalRootCertificatePEM,
 			IgnoreTrustConstraints:  ricalCfg.IgnoreTrustConstraints,
 			CryptoExt:               cryptoExt,
+			Revocation:              revocationSettings("mdocrical", ricalCfg.RevocationMode),
 		}
 
 		if ricalCfg.CacheTTL != "" {
@@ -902,6 +916,7 @@ func configureRegistriesFromConfig(cfg *config.Config, registryMgr *registry.Reg
 			VicalProviderURL:        vicalCfg.VicalProviderURL,
 			VicalRootCertificatePEM: vicalCfg.VicalRootCertificatePEM,
 			CryptoExt:               cryptoExt,
+			Revocation:              revocationSettings("vical", vicalCfg.RevocationMode),
 		}
 
 		if vicalCfg.CacheTTL != "" {

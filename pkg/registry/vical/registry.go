@@ -68,6 +68,11 @@ type Config struct {
 	// curves (e.g. brainpool). If nil, standard x509.ParseCertificate is
 	// used.
 	CryptoExt *gocryptoutil.Extensions
+
+	// Revocation is how the certificates on a validated path are checked for
+	// revocation. The zero value checks in fail mode: a revoked certificate,
+	// or one whose status cannot be determined, is denied.
+	Revocation registry.RevocationSettings
 }
 
 // CertificateInfo mirrors the VICAL structure's CertificateInfo (C.1.7.1).
@@ -181,7 +186,8 @@ func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest)
 		return r.denyWithReason("issuer certificate chain not present in VICAL"), nil
 	}
 
-	if err := validateChainAgainstVical(chain, vical.CertificateInfos, r.config.CryptoExt); err != nil {
+	paths, err := validateChainAgainstVical(chain, vical.CertificateInfos, r.config.CryptoExt)
+	if err != nil {
 		return r.denyWithReason(fmt.Sprintf("certificate path validation failed: %v", err)), nil
 	}
 
@@ -215,7 +221,7 @@ func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest)
 			registry.AddTrustAnchorSet(resp, req, set)
 		}
 	}
-	return resp, nil
+	return registry.ApplyRevocation(resp, r.config.Name, registry.CheckPathRevocation(ctx, r.config.Revocation, paths)), nil
 }
 
 // evaluateTrustAnchorPreload answers a resolution-only request: it delivers
@@ -527,9 +533,9 @@ func findFirstMatchingCertificateInfo(chain []*x509.Certificate, infos []Certifi
 // (every listed certificate is itself a trust point per C.1.7.1 - VICAL has
 // no separate isTrustAnchor flag the way RICAL does) and validates the
 // presented chain against it.
-func validateChainAgainstVical(chain []*x509.Certificate, infos []CertificateInfo, ext *gocryptoutil.Extensions) error {
+func validateChainAgainstVical(chain []*x509.Certificate, infos []CertificateInfo, ext *gocryptoutil.Extensions) ([][]*x509.Certificate, error) {
 	if len(chain) == 0 {
-		return fmt.Errorf("empty chain")
+		return nil, fmt.Errorf("empty chain")
 	}
 
 	roots := x509.NewCertPool()
@@ -547,11 +553,10 @@ func validateChainAgainstVical(chain []*x509.Certificate, infos []CertificateInf
 		intermediates.AddCert(c)
 	}
 
-	_, err := leaf.Verify(x509.VerifyOptions{
+	return leaf.Verify(x509.VerifyOptions{
 		Roots:         roots,
 		Intermediates: intermediates,
 		CurrentTime:   time.Now(),
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	})
-	return err
 }

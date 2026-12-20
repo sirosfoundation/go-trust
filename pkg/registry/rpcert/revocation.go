@@ -10,9 +10,9 @@
 //     nothing to do with either of the above.
 //
 // This file covers the first two. It surfaces where to look and decides what
-// an answer means; it does not fetch anything. go-trust performs no I/O, so
-// the caller supplies a checker - the same shape as the injected key
-// resolvers used elsewhere in this repository.
+// an answer means; it does not fetch anything. The fetching checkers live in
+// package registry (X509RevocationChecker for CRL and OCSP, the WRPRC status
+// list checker for Token Status Lists).
 
 package rpcert
 
@@ -54,13 +54,13 @@ const (
 	RevocationOff RevocationMode = "off"
 
 	// RevocationWarn allows every state but reports a reason for anything
-	// other than Good. This is the appropriate default: a Registrar outage
-	// should not become our outage.
+	// other than Good. A deployment chooses it explicitly, for example to
+	// keep working through a responder outage.
 	RevocationWarn RevocationMode = "warn"
 
-	// RevocationFail rejects both Revoked and Undetermined. Undetermined is
-	// rejected because a deployment choosing this mode has said it would
-	// rather stop than proceed without an answer.
+	// RevocationFail rejects both Revoked and Undetermined. It is the
+	// default: an unreachable list is not evidence that a certificate is
+	// valid, so without an answer the certificate is not used.
 	RevocationFail RevocationMode = "fail"
 )
 
@@ -91,9 +91,9 @@ type RevocationDecision struct {
 
 // Evaluate applies the mode to a checker's finding.
 //
-// An unknown mode is treated as RevocationWarn rather than silently allowing
-// everything: a typo in configuration should not disable a check without
-// saying so.
+// An unknown mode is treated as RevocationFail: a typo in configuration
+// must not weaken the check. Configuration is validated at startup, so this
+// only guards callers that build a mode by hand.
 func (m RevocationMode) Evaluate(state RevocationState, subject string) RevocationDecision {
 	if subject == "" {
 		subject = "certificate"
@@ -101,7 +101,7 @@ func (m RevocationMode) Evaluate(state RevocationState, subject string) Revocati
 	if m == RevocationOff {
 		return RevocationDecision{State: state, Allowed: true}
 	}
-	strict := m == RevocationFail
+	strict := m != RevocationWarn
 
 	switch state {
 	case RevocationGood:

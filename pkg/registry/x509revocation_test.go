@@ -1,0 +1,289 @@
+package registry
+
+import (
+	"context"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/sirosfoundation/go-trust/pkg/authzen"
+	"github.com/sirosfoundation/go-trust/pkg/registry/revocationtest"
+	"github.com/sirosfoundation/go-trust/pkg/registry/rpcert"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ocsp"
+)
+
+func newRevPKI(t *testing.T) *revocationtest.PKI { return revocationtest.New(t) }
+
+func checkerFor(p *revocationtest.PKI) *X509RevocationChecker {
+	return NewX509RevocationChecker(X509RevocationCheckerConfig{
+		AllowPrivateIPs: true,
+		Now:             func() time.Time { return p.Now },
+	})
+}
+
+func TestParseRevocationMode(t *testing.T) {
+	m, err := ParseRevocationMode("")
+	require.NoError(t, err)
+	assert.Equal(t, rpcert.RevocationFail, m, "an absent setting must be fail")
+	for _, s := range []string{"off", "warn", "fail"} {
+		m, err := ParseRevocationMode(s)
+		require.NoError(t, err)
+		assert.Equal(t, rpcert.RevocationMode(s), m)
+	}
+	for _, s := range []string{"Fail", "deny", "best-effort", " "} {
+		_, err := ParseRevocationMode(s)
+		assert.Error(t, err, s)
+	}
+	assert.Equal(t, rpcert.RevocationFail, RevocationSettings{}.mode())
+	assert.Equal(t, rpcert.RevocationFail, RevocationSettings{Mode: "bogus"}.mode())
+}
+
+func TestCheckCRL(t *testing.T) {
+	ctx := context.Background()
+	t.Run("good", func(t *testing.T) {
+		p := newRevPKI(t)
+		leaf := p.Leaf("DS", true, false)
+		p.Publish(revocationtest.CRL{Revoked: []*x509.Certificate{p.Leaf("DS", true, false)}})
+		r := checkerFor(p).Check(ctx, leaf, p.CA)
+		assert.Equal(t, rpcert.RevocationGood, r.State, r.Detail)
+		assert.Equal(t, "crl", r.Source)
+	})
+	t.Run("revoked", func(t *testing.T) {
+		p := newRevPKI(t)
+		leaf := p.Leaf("DS", true, false)
+		p.Publish(revocationtest.CRL{Revoked: []*x509.Certificate{leaf}})
+		r := checkerFor(p).Check(ctx, leaf, p.CA)
+		assert.Equal(t, rpcert.RevocationRevoked, r.State)
+	})
+	t.Run("revoked on an out-of-date CRL", func(t *testing.T) {
+		p := newRevPKI(t)
+		leaf := p.Leaf("DS", true, false)
+		p.Publish(revocationtest.CRL{Revoked: []*x509.Certificate{leaf}, ThisUpdate: p.Now.Add(-3 * time.Hour), NextUpdate: p.Now.Add(-2 * time.Hour)})
+		assert.Equal(t, rpcert.RevocationRevoked, checkerFor(p).Check(ctx, leaf, p.CA).State)
+	})
+
+	undetermined := map[string]func(t *testing.T, p *revocationtest.PKI) *x509.Certificate{
+		"no distribution point or responder": func(t *testing.T, p *revocationtest.PKI) *x509.Certificate {
+			p.Publish(revocationtest.CRL{})
+			return p.Leaf("DS", false, false)
+		},
+		"unreachable": func(t *testing.T, p *revocationtest.PKI) *x509.Certificate {
+			p.Publish(revocationtest.CRL{})
+			p.SetCRLStatus(http.StatusServiceUnavailable)
+			return p.Leaf("DS", true, false)
+		},
+		"out of date": func(t *testing.T, p *revocationtest.PKI) *x509.Certificate {
+			p.Publish(revocationtest.CRL{ThisUpdate: p.Now.Add(-3 * time.Hour), NextUpdate: p.Now.Add(-2 * time.Hour)})
+			return p.Leaf("DS", true, false)
+		},
+		"thisUpdate in the future": func(t *testing.T, p *revocationtest.PKI) *x509.Certificate {
+			p.Publish(revocationtest.CRL{ThisUpdate: p.Now.Add(time.Hour), NextUpdate: p.Now.Add(2 * time.Hour)})
+			return p.Leaf("DS", true, false)
+		},
+		"signed by another key": func(t *testing.T, p *revocationtest.PKI) *x509.Certificate {
+			leaf := p.Leaf("DS", true, false)
+			p.Publish(revocationtest.CRL{Signer: revocationtest.Key(t)})
+			return leaf
+		},
+		"issued under another name with the same key": func(t *testing.T, p *revocationtest.PKI) *x509.Certificate {
+			other := p.Issue(&x509.Certificate{
+				Subject:               pkix.Name{CommonName: "Another CA Name"},
+				IsCA:                  true,
+				BasicConstraintsValid: true,
+				KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+			}, p.CAKey, nil, nil)
+			p.Publish(revocationtest.CRL{Issuer: other})
+			return p.Leaf("DS", true, false)
+		},
+		"delta CRL": func(t *testing.T, p *revocationtest.PKI) *x509.Certificate {
+			v, _ := asn1.Marshal(1)
+			p.Publish(revocationtest.CRL{Extensions: []pkix.Extension{{Id: oidExtDeltaCRLIndicator, Critical: true, Value: v}}})
+			return p.Leaf("DS", true, false)
+		},
+		"unknown critical extension": func(t *testing.T, p *revocationtest.PKI) *x509.Certificate {
+			p.Publish(revocationtest.CRL{Extensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 2, 3, 4}, Critical: true, Value: []byte{5, 0}}}})
+			return p.Leaf("DS", true, false)
+		},
+		"CA-only scope for a leaf": func(t *testing.T, p *revocationtest.PKI) *x509.Certificate {
+			p.Publish(revocationtest.CRL{Extensions: []pkix.Extension{idpExt(t, p.CRLURL(), 2)}})
+			return p.Leaf("DS", true, false)
+		},
+		"published for another distribution point": func(t *testing.T, p *revocationtest.PKI) *x509.Certificate {
+			p.Publish(revocationtest.CRL{Extensions: []pkix.Extension{idpExt(t, "http://elsewhere.example/x.crl", -1)}})
+			return p.Leaf("DS", true, false)
+		},
+		"partitioned by reason": func(t *testing.T, p *revocationtest.PKI) *x509.Certificate {
+			p.Publish(revocationtest.CRL{Extensions: []pkix.Extension{idpExt(t, p.CRLURL(), 3)}})
+			return p.Leaf("DS", true, false)
+		},
+		"indirect": func(t *testing.T, p *revocationtest.PKI) *x509.Certificate {
+			p.Publish(revocationtest.CRL{Extensions: []pkix.Extension{idpExt(t, p.CRLURL(), 4)}})
+			return p.Leaf("DS", true, false)
+		},
+	}
+	for name, setup := range undetermined {
+		t.Run(name, func(t *testing.T) {
+			p := newRevPKI(t)
+			leaf := setup(t, p)
+			r := checkerFor(p).Check(ctx, leaf, p.CA)
+			assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+			assert.NotEmpty(t, r.Detail)
+		})
+	}
+
+	t.Run("matching distribution point", func(t *testing.T) {
+		p := newRevPKI(t)
+		p.Publish(revocationtest.CRL{Extensions: []pkix.Extension{idpExt(t, p.CRLURL(), 1)}})
+		r := checkerFor(p).Check(ctx, p.Leaf("DS", true, false), p.CA)
+		assert.Equal(t, rpcert.RevocationGood, r.State, r.Detail)
+	})
+	t.Run("cached", func(t *testing.T) {
+		p := newRevPKI(t)
+		p.Publish(revocationtest.CRL{})
+		c := checkerFor(p)
+		for range 3 {
+			assert.Equal(t, rpcert.RevocationGood, c.Check(ctx, p.Leaf("DS", true, false), p.CA).State)
+		}
+		assert.Equal(t, int32(1), p.CRLFetches.Load())
+	})
+}
+
+// idpExt builds an issuingDistributionPoint naming uri (when not empty),
+// with the boolean or reasons field at tag set (when tag >= 0).
+func idpExt(t *testing.T, uri string, tag int) pkix.Extension {
+	t.Helper()
+	type dpName struct {
+		FullName []asn1.RawValue `asn1:"optional,tag:0"`
+	}
+	type idp struct {
+		DistributionPoint dpName         `asn1:"optional,tag:0"`
+		OnlyUser          bool           `asn1:"optional,tag:1"`
+		OnlyCA            bool           `asn1:"optional,tag:2"`
+		SomeReasons       asn1.BitString `asn1:"optional,tag:3"`
+		Indirect          bool           `asn1:"optional,tag:4"`
+	}
+	v := idp{DistributionPoint: dpName{FullName: []asn1.RawValue{{Class: asn1.ClassContextSpecific, Tag: 6, Bytes: []byte(uri)}}}}
+	switch tag {
+	case 1:
+		v.OnlyUser = true
+	case 2:
+		v.OnlyCA = true
+	case 3:
+		v.SomeReasons = asn1.BitString{Bytes: []byte{0x40}, BitLength: 2}
+	case 4:
+		v.Indirect = true
+	}
+	der, err := asn1.Marshal(v)
+	require.NoError(t, err)
+	return pkix.Extension{Id: oidExtIssuingDistributionPoint, Critical: true, Value: der}
+}
+
+func TestCheckOCSP(t *testing.T) {
+	ctx := context.Background()
+	p := newRevPKI(t)
+	leaf := p.Leaf("DS", false, true)
+	r := checkerFor(p).Check(ctx, leaf, p.CA)
+	assert.Equal(t, rpcert.RevocationGood, r.State, r.Detail)
+	assert.Equal(t, "ocsp", r.Source)
+
+	// The answer is reused until it is out of date.
+	c := checkerFor(p)
+	for range 3 {
+		assert.Equal(t, rpcert.RevocationGood, c.Check(ctx, leaf, p.CA).State)
+	}
+	assert.Equal(t, int32(2), p.OCSPRequests.Load(), "one request before, one for the three checks")
+
+	p.SetOCSPStatus(ocsp.Revoked)
+	assert.Equal(t, rpcert.RevocationRevoked, checkerFor(p).Check(ctx, leaf, p.CA).State)
+
+	p.SetOCSPStatus(ocsp.Unknown)
+	assert.Equal(t, rpcert.RevocationUndetermined, checkerFor(p).Check(ctx, leaf, p.CA).State)
+
+	// OCSP answers when the CRL gives no answer.
+	p.SetOCSPStatus(ocsp.Good)
+	p.SetCRLStatus(http.StatusServiceUnavailable)
+	both := p.Leaf("DS", true, true)
+	r = checkerFor(p).Check(ctx, both, p.CA)
+	assert.Equal(t, rpcert.RevocationGood, r.State, r.Detail)
+	assert.Equal(t, "ocsp", r.Source)
+
+	// A response signed by another key is no answer.
+	other := newRevPKI(t)
+	assert.Equal(t, rpcert.RevocationUndetermined, checkerFor(p).Check(ctx, p.Leaf("DS", false, true), other.CA).State)
+}
+
+func TestCheckPathRevocation(t *testing.T) {
+	ctx := context.Background()
+	p := newRevPKI(t)
+	good := p.Leaf("DS", true, false)
+	revoked := p.Leaf("DS", true, false)
+	p.Publish(revocationtest.CRL{Revoked: []*x509.Certificate{revoked}})
+	s := RevocationSettings{Checker: checkerFor(p)}
+
+	r := CheckPathRevocation(ctx, s, [][]*x509.Certificate{{good, p.CA}})
+	assert.Equal(t, rpcert.RevocationGood, r.State)
+	require.Len(t, r.Certificates, 1, "the trust anchor is not checked")
+
+	r = CheckPathRevocation(ctx, s, [][]*x509.Certificate{{revoked, p.CA}})
+	assert.Equal(t, rpcert.RevocationRevoked, r.State)
+
+	// The first good path decides.
+	r = CheckPathRevocation(ctx, s, [][]*x509.Certificate{{p.Leaf("DS", false, false), p.CA}, {good, p.CA}})
+	assert.Equal(t, rpcert.RevocationGood, r.State)
+
+	// A revoked path outranks an undetermined one.
+	r = CheckPathRevocation(ctx, s, [][]*x509.Certificate{{p.Leaf("DS", false, false), p.CA}, {revoked, p.CA}})
+	assert.Equal(t, rpcert.RevocationRevoked, r.State)
+
+	r = CheckPathRevocation(ctx, s, nil)
+	assert.Equal(t, rpcert.RevocationUndetermined, r.State, "no path is undetermined")
+
+	// A path that is only a trust anchor has nothing to check.
+	r = CheckPathRevocation(ctx, s, [][]*x509.Certificate{{p.CA}})
+	assert.Equal(t, rpcert.RevocationGood, r.State)
+
+	hits := p.CRLFetches.Load()
+	r = CheckPathRevocation(ctx, RevocationSettings{Mode: rpcert.RevocationOff, Checker: s.Checker}, [][]*x509.Certificate{{revoked, p.CA}})
+	assert.Equal(t, rpcert.RevocationGood, r.State)
+	assert.Equal(t, hits, p.CRLFetches.Load(), "off fetches nothing")
+}
+
+func TestApplyRevocation(t *testing.T) {
+	allow := &authzen.EvaluationResponse{Decision: true, Context: &authzen.EvaluationResponseContext{Reason: map[string]interface{}{"trust_anchor": "x"}}}
+	finding := func(mode rpcert.RevocationMode, state rpcert.RevocationState) PathRevocation {
+		return PathRevocation{Mode: mode, State: state, CheckedAt: time.Now(), Certificates: []CertRevocation{{Subject: "CN=DS", State: state, Detail: "because"}}}
+	}
+
+	r := ApplyRevocation(allow, "reg", finding(rpcert.RevocationFail, rpcert.RevocationGood))
+	assert.True(t, r.Decision)
+	assert.Equal(t, "x", r.Context.Reason["trust_anchor"])
+	assert.Equal(t, "good", r.Context.Reason["revocation"].(map[string]interface{})["state"])
+	assert.NotContains(t, allow.Context.Reason, "revocation", "the registry's response is not modified")
+
+	r = ApplyRevocation(allow, "reg", finding(rpcert.RevocationFail, rpcert.RevocationRevoked))
+	assert.False(t, r.Decision)
+	assert.Equal(t, DenyCodeCertificateRevoked, r.Context.Reason["code"])
+	assert.False(t, r.CouldNotEvaluate(), "revoked is a verdict")
+
+	r = ApplyRevocation(allow, "reg", finding(rpcert.RevocationFail, rpcert.RevocationUndetermined))
+	assert.False(t, r.Decision)
+	assert.Equal(t, DenyCodeRevocationUndetermined, r.Context.Reason["code"])
+	assert.True(t, r.CouldNotEvaluate(), "undetermined is a failure to evaluate")
+	assert.Equal(t, true, r.Context.Reason["incomplete"])
+	assert.Contains(t, r.Context.Reason["error"], "because")
+
+	r = ApplyRevocation(allow, "reg", finding(rpcert.RevocationWarn, rpcert.RevocationRevoked))
+	assert.True(t, r.Decision)
+	assert.Contains(t, r.Context.Reason["revocation"].(map[string]interface{})["warning"], "revoked")
+
+	r = ApplyRevocation(allow, "reg", finding(rpcert.RevocationOff, rpcert.RevocationGood))
+	assert.Same(t, allow, r)
+
+	deny := &authzen.EvaluationResponse{Decision: false}
+	assert.Same(t, deny, ApplyRevocation(deny, "reg", finding(rpcert.RevocationFail, rpcert.RevocationRevoked)))
+}

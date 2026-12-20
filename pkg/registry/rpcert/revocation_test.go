@@ -59,6 +59,8 @@ func TestRevocationMode_UndeterminedIsNotAPass(t *testing.T) {
 func TestRevocationMode_UnknownModeIsNotOff(t *testing.T) {
 	d := RevocationMode("warnn").Evaluate(RevocationRevoked, "cert")
 	assert.NotEmpty(t, d.Reason, "an unrecognised mode must still report")
+	assert.False(t, d.Allowed, "an unrecognised mode is fail")
+	assert.False(t, RevocationMode("warnn").Evaluate(RevocationUndetermined, "cert").Allowed)
 	assert.False(t, RevocationMode("warnn").Valid())
 
 	for _, m := range []RevocationMode{RevocationOff, RevocationWarn, RevocationFail} {

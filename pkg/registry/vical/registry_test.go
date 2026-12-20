@@ -161,7 +161,7 @@ func TestNew_RequiresProviderURLAndRoot(t *testing.T) {
 	if _, err := New(&Config{}); err == nil {
 		t.Fatal("expected error for missing VicalProviderURL")
 	}
-	if _, err := New(&Config{VicalProviderURL: "https://example.com/vical"}); err == nil {
+	if _, err := New(&Config{Revocation: revocationOff, VicalProviderURL: "https://example.com/vical"}); err == nil {
 		t.Fatal("expected error for missing VicalRootCertificatePEM")
 	}
 }
@@ -191,6 +191,7 @@ func TestEvaluate_TrustedIssuerChain_MatchingDocType(t *testing.T) {
 	defer mock.Close()
 
 	reg, err := New(&Config{
+		Revocation:              revocationOff,
 		VicalProviderURL:        mock.URL(),
 		VicalRootCertificatePEM: certPEM(vicalRoot),
 		AllowHTTP:               true,
@@ -243,6 +244,7 @@ func TestEvaluate_DeniesMismatchedDocType(t *testing.T) {
 	defer mock.Close()
 
 	reg, err := New(&Config{
+		Revocation:              revocationOff,
 		VicalProviderURL:        mock.URL(),
 		VicalRootCertificatePEM: certPEM(vicalRoot),
 		AllowHTTP:               true,
@@ -289,6 +291,7 @@ func TestEvaluate_NoDocTypeRequested_SkipsEnforcement(t *testing.T) {
 	defer mock.Close()
 
 	reg, err := New(&Config{
+		Revocation:              revocationOff,
 		VicalProviderURL:        mock.URL(),
 		VicalRootCertificatePEM: certPEM(vicalRoot),
 		AllowHTTP:               true,
@@ -336,6 +339,7 @@ func TestEvaluate_UntrustedIssuerChain(t *testing.T) {
 	defer mock.Close()
 
 	reg, err := New(&Config{
+		Revocation:              revocationOff,
 		VicalProviderURL:        mock.URL(),
 		VicalRootCertificatePEM: certPEM(vicalRoot),
 		AllowHTTP:               true,
@@ -382,6 +386,7 @@ func TestEvaluate_VicalSignedByWrongRoot(t *testing.T) {
 	defer mock.Close()
 
 	reg, err := New(&Config{
+		Revocation:              revocationOff,
 		VicalProviderURL:        mock.URL(),
 		VicalRootCertificatePEM: certPEM(vicalRoot), // the REAL root, not rogueRoot
 		AllowHTTP:               true,
@@ -427,7 +432,7 @@ func trustAnchorEnv(t *testing.T, mutate func(*VICAL)) (*Registry, *x509.Certifi
 	}
 	mock := newMockVicalServer(t, buildSignedVical(t, v, signerCert, signerKey))
 	t.Cleanup(mock.Close)
-	reg, err := New(&Config{Name: "iaca-vical", VicalProviderURL: mock.URL(), VicalRootCertificatePEM: certPEM(vicalRoot), AllowHTTP: true, AllowPrivateIPs: true})
+	reg, err := New(&Config{Revocation: revocationOff, Name: "iaca-vical", VicalProviderURL: mock.URL(), VicalRootCertificatePEM: certPEM(vicalRoot), AllowHTTP: true, AllowPrivateIPs: true})
 	if err != nil {
 		t.Fatal(err)
 	}

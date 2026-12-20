@@ -75,6 +75,11 @@ type Config struct {
 	// CryptoExt provides extensible certificate parsing for non-standard curves
 	// (e.g. brainpool). If nil, standard x509.ParseCertificate is used.
 	CryptoExt *cryptoutil.Extensions
+
+	// Revocation is how the certificates on a validated path are checked for
+	// revocation. The zero value checks in fail mode: a revoked certificate,
+	// or one whose status cannot be determined, is denied.
+	Revocation registry.RevocationSettings
 }
 
 // IssuerMetadata represents OpenID4VCI credential issuer metadata (partial).
@@ -224,8 +229,8 @@ func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest)
 	}
 
 	// Validate chain against IACAs
-	if r.validateChain(chain, iacas) {
-		return &authzen.EvaluationResponse{
+	if chains := r.validateChain(chain, iacas); len(chains) > 0 {
+		resp := &authzen.EvaluationResponse{
 			Decision: true,
 			Context: &authzen.EvaluationResponseContext{
 				Reason: map[string]interface{}{
@@ -234,7 +239,8 @@ func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest)
 					"iaca_count":   len(iacas),
 				},
 			},
-		}, nil
+		}
+		return registry.ApplyRevocation(resp, r.config.Name, registry.CheckPathRevocation(ctx, r.config.Revocation, chains)), nil
 	}
 
 	return r.denyWithReason("certificate chain not trusted by any IACA"), nil
@@ -453,9 +459,11 @@ func (r *Registry) fetchIACACerts(ctx context.Context, url string) ([]*x509.Cert
 	return certs, nil
 }
 
-func (r *Registry) validateChain(chain []*x509.Certificate, iacas []*x509.Certificate) bool {
+// validateChain returns the verified paths from the chain's leaf to an
+// IACA, none when the chain does not validate.
+func (r *Registry) validateChain(chain []*x509.Certificate, iacas []*x509.Certificate) [][]*x509.Certificate {
 	if len(chain) == 0 || len(iacas) == 0 {
-		return false
+		return nil
 	}
 
 	// Build certificate pool from IACAs
@@ -481,6 +489,9 @@ func (r *Registry) validateChain(chain []*x509.Certificate, iacas []*x509.Certif
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	}
 
-	_, err := leaf.Verify(opts)
-	return err == nil
+	chains, err := leaf.Verify(opts)
+	if err != nil {
+		return nil
+	}
+	return chains
 }
