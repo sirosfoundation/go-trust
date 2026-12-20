@@ -713,12 +713,12 @@ type EMRTDPolicyConfig struct {
 	// implies "enforce". Must be >= 0; conflicts with path_len_mode "ignore".
 	PathLenOverride *int `yaml:"path_len_override,omitempty"`
 
-	// CRLMode is "best-effort" (default) or "require-current". With
-	// "require-current", every issuing CA on the path needs a verified CRL
-	// that is current, otherwise the document signer is denied as
-	// crl_unavailable (no verified CRL) or crl_stale (only stale ones). Best
-	// effort keeps today's behaviour: a missing or stale CRL means not
-	// revoked. Any other value fails config validation.
+	// CRLMode is "require-current" (the default, also when absent) or
+	// "best-effort". With "require-current", every issuing CA on the path
+	// needs a verified CRL that is current, otherwise the document signer is
+	// denied as crl_unavailable (no verified CRL) or crl_stale (only stale
+	// ones). With "best-effort" a missing or stale CRL means not revoked.
+	// Any other value fails config validation.
 	CRLMode string `yaml:"crl_mode,omitempty"`
 
 	// CRLMaxAge is a Go duration (for example 168h). With "require-current",

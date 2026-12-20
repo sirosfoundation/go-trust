@@ -84,6 +84,12 @@ func TestConfigureEMRTDRegistryFromConfig(t *testing.T) {
 	}
 
 	build := func(enabled bool, emrtdPolicy *config.EMRTDPolicyConfig) *registry.RegistryManager {
+		// The fixture loads no CRL: best-effort keeps CRL coverage out of a
+		// test about wiring and path length.
+		if emrtdPolicy == nil {
+			emrtdPolicy = &config.EMRTDPolicyConfig{}
+		}
+		emrtdPolicy.CRLMode = "best-effort"
 		cfg := &config.Config{}
 		cfg.Registries.EMRTD = &config.EMRTDRegistryConfig{Enabled: enabled, Name: "emrtd-csca", AnchorsDir: anchors}
 		cfg.Policies.Policies = map[string]*config.PolicyConfig{

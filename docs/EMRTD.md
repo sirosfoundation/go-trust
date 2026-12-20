@@ -42,7 +42,7 @@ policies:
 
 | `policies.<name>.emrtd.path_len_mode` | no | `ignore` (default) or `enforce`. See [Path length](#path-length). Any other value fails startup. |
 | `policies.<name>.emrtd.path_len_override` | no | Integer >= 0 used instead of a certificate's own `pathLenConstraint`; implies `enforce`. See [Path length](#path-length). |
-| `policies.<name>.emrtd.crl_mode` | no | `best-effort` (default) or `require-current`. See [Requiring current CRLs](#requiring-current-crls). Any other value fails startup. |
+| `policies.<name>.emrtd.crl_mode` | no | `require-current` (default) or `best-effort`. See [Requiring current CRLs](#requiring-current-crls). Any other value fails startup. |
 | `policies.<name>.emrtd.crl_max_age` | no | Go duration (for example `168h`); with `require-current`, a CRL whose `thisUpdate` is older is not current. |
 | `policies.<name>.emrtd.crl_countries` | no | With `require-current`, apply it only to these alpha-3 states (default: all). |
 | `policies.<name>.emrtd.crl_exempt_countries` | no | With `require-current`, states exempt from it, for example states that publish no CRL. |
@@ -168,8 +168,8 @@ A caller must treat anything other than `decision: true` as not trusted, includi
 - Validity is checked for every certificate at `signing_time`.
 - Revocation is strict: any entry on a CRL that is authentic for the certificate's issuer denies the
   certificate, regardless of revocation date and even if the CRL is past `nextUpdate`. CRLs that are not
-  authentic are ignored; with no CRL for an issuer nothing is denied, unless the policy sets
-  `crl_mode: require-current` (see [Requiring current CRLs](#requiring-current-crls)).
+  authentic are ignored. With no current CRL for an issuer the certificate is denied, unless the policy sets
+  `crl_mode: best-effort` (see [Requiring current CRLs](#requiring-current-crls)).
 - A CRL is **authentic for an issuer** when its issuer name equals the revoked certificate's issuer name and its
   signature verifies against the issuer certificate on the validated path, or against **any reviewed anchor of
   the claimed state whose subject name equals the CRL's issuer name** (every key of that CSCA name). The second
@@ -259,8 +259,10 @@ legitimate chain (the 5-certificate cap still applies).
 
 ## Requiring current CRLs
 
-By default a missing or stale CRL means "not revoked": a certificate revoked after the last CRL you loaded is
-accepted until the next refresh. A policy can opt in to failing closed instead:
+By default (`require-current`) every issuer on the path needs a current CRL: without one the PDP cannot tell a
+valid document signer from a revoked one, so it denies. A policy can opt out with `crl_mode: best-effort`, under
+which a missing or stale CRL means "not revoked" and a certificate revoked after the last CRL you loaded is
+accepted until the next refresh. Earlier releases defaulted to `best-effort`.
 
 ```yaml
 policies:
@@ -268,7 +270,7 @@ policies:
     emrtd-document-signer:
       registries: [emrtd-csca]
       emrtd:
-        crl_mode: require-current        # best-effort (default) | require-current
+        crl_mode: require-current        # require-current (default) | best-effort
         crl_max_age: 168h                # optional
         crl_countries: [SWE, DEU]        # optional: only these states (default: all)
         crl_exempt_countries: [FRA]      # optional: never these states
@@ -300,7 +302,7 @@ have no series).
 **Operational risk.** A stalled CRL feed for one state denies every DSC from that state, and many states publish
 no CRL at all. Use `crl_countries` to switch the requirement on for the states you actively feed, or
 `crl_exempt_countries` to carve out the others. An unknown or lower-case code, a list that overlaps the other, or
-`crl_max_age` / country lists without `require-current` fail startup. go-trust does not fetch CRLs: keep
+`crl_max_age` / country lists with `best-effort` fail startup. go-trust does not fetch CRLs: keep
 `crls_dir` populated from the states' own distribution points (ICAO PKD terms forbid commercial use).
 
 Like the path-length settings these are policy controls: the manager drops client-supplied `emrtd_crl_mode`,

@@ -217,10 +217,10 @@ type EMRTDPolicyConstraints struct {
 	// and implies "enforce". Must be >= 0.
 	PathLenOverride *int `json:"path_len_override,omitempty" yaml:"path_len_override,omitempty"`
 
-	// CRLMode is "best-effort" (default, also when empty) or
-	// "require-current". With "require-current" every issuing CA on the
-	// path needs a verified, current CRL, otherwise the document signer is
-	// denied as crl_unavailable or crl_stale.
+	// CRLMode is "require-current" (default, also when empty) or
+	// "best-effort". With "require-current" every issuing CA on the path
+	// needs a verified, current CRL, otherwise the document signer is denied
+	// as crl_unavailable or crl_stale.
 	CRLMode string `json:"crl_mode,omitempty" yaml:"crl_mode,omitempty"`
 
 	// CRLMaxAge, for "require-current", is the longest time since a CRL's
@@ -261,7 +261,7 @@ func (c *EMRTDPolicyConstraints) Validate() error {
 
 // ValidateEMRTDCRL checks the eMRTD CRL settings shared by the policy and
 // config layers: the mode must be known, the other CRL settings need
-// "require-current", the max age must not be negative, and the country lists
+// "require-current" (or the default), the max age must not be negative, and the country lists
 // must hold upper-case alpha-3 shaped codes without overlap.
 func ValidateEMRTDCRL(mode string, maxAge time.Duration, countries, exempt []string) error {
 	switch mode {
@@ -272,7 +272,7 @@ func ValidateEMRTDCRL(mode string, maxAge time.Duration, countries, exempt []str
 	if maxAge < 0 {
 		return fmt.Errorf("emrtd.crl_max_age must be >= 0, got %s", maxAge)
 	}
-	if mode != "require-current" && (maxAge != 0 || len(countries) > 0 || len(exempt) > 0) {
+	if mode == "best-effort" && (maxAge != 0 || len(countries) > 0 || len(exempt) > 0) {
 		return fmt.Errorf("emrtd.crl_max_age, crl_countries and crl_exempt_countries need crl_mode \"require-current\"")
 	}
 	in := map[string]bool{}

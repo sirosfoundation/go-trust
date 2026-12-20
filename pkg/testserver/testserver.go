@@ -71,9 +71,17 @@ type DecisionFunc func(req *authzen.EvaluationRequest) (*authzen.EvaluationRespo
 type Option func(*serverConfig)
 
 type serverConfig struct {
-	registries   []registry.TrustRegistry
-	decisionFunc DecisionFunc
-	baseURL      string
+	registries    []registry.TrustRegistry
+	decisionFunc  DecisionFunc
+	baseURL       string
+	policyManager *registry.PolicyManager
+}
+
+// WithPolicyManager sets the policies the server's registry manager applies.
+func WithPolicyManager(pm *registry.PolicyManager) Option {
+	return func(cfg *serverConfig) {
+		cfg.policyManager = pm
+	}
 }
 
 // WithMockRegistry adds a mock registry with the specified behavior.
@@ -150,6 +158,9 @@ func New(opts ...Option) *Server {
 		})
 	}
 
+	if cfg.policyManager != nil {
+		registryMgr.SetPolicyManager(cfg.policyManager)
+	}
 	serverCtx.RegistryManager = registryMgr
 
 	// Set Gin to test mode
@@ -207,6 +218,9 @@ func NewHandler(opts ...Option) http.Handler {
 		})
 	}
 
+	if cfg.policyManager != nil {
+		registryMgr.SetPolicyManager(cfg.policyManager)
+	}
 	serverCtx.RegistryManager = registryMgr
 
 	if cfg.baseURL != "" {

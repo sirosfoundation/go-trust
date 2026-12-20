@@ -73,8 +73,10 @@ func TestEvaluate_CRLRequireCurrent(t *testing.T) {
 		want string // "" = allow
 	}
 	for _, c := range []tc{
-		{"default mode, no CRL: allowed (unchanged)", nil, nil, ""},
-		{"default mode, stale CRL: allowed (unchanged)", [][]byte{stale}, nil, ""},
+		{"default mode, no CRL: unavailable", nil, nil, CodeCRLUnavailable},
+		{"default mode, stale CRL: stale", [][]byte{stale}, nil, CodeCRLStale},
+		{"default mode, current CRL: allowed", [][]byte{fresh}, nil, ""},
+		{"empty mode, no CRL: unavailable", nil, map[string]interface{}{ctxCRLMode: ""}, CodeCRLUnavailable},
 		{"explicit best-effort, no CRL: allowed", nil, map[string]interface{}{ctxCRLMode: CRLModeBestEffort}, ""},
 		{"require-current, current CRL: allowed", [][]byte{fresh}, crlCtx(nil), ""},
 		{"require-current, no CRL: unavailable", nil, crlCtx(nil), CodeCRLUnavailable},
@@ -95,7 +97,7 @@ func TestEvaluate_CRLRequireCurrent(t *testing.T) {
 				crls["SWE"] = c.crls
 			}
 			r := regWithCRLs(t, anchors, crls)
-			resp := eval(t, r, req("SWE", []*node{dsc}, c.ctx))
+			resp := eval(t, r, reqDefault("SWE", []*node{dsc}, c.ctx))
 			if c.want == "" {
 				require.True(t, resp.Decision, "%v", resp.Context.Reason)
 				return

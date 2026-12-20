@@ -93,8 +93,11 @@ func TestConfigureEMRTDCRLPolicyFromConfig(t *testing.T) {
 	writeCRL(now.Add(-72*time.Hour), now.Add(-24*time.Hour)) // stale
 	requireCurrent := &config.EMRTDPolicyConfig{CRLMode: "require-current"}
 
-	if ok, code := eval(build(nil), nil); !ok {
-		t.Fatalf("default policy must allow with a stale CRL: %v", code)
+	if ok, code := eval(build(nil), nil); ok || code != emrtd.CodeCRLStale {
+		t.Fatalf("default policy with a stale CRL = %v %v, want deny %s", ok, code, emrtd.CodeCRLStale)
+	}
+	if ok, code := eval(build(&config.EMRTDPolicyConfig{CRLMode: "best-effort"}), nil); !ok {
+		t.Fatalf("best-effort must allow with a stale CRL: %v", code)
 	}
 	if ok, code := eval(build(requireCurrent), nil); ok || code != emrtd.CodeCRLStale {
 		t.Fatalf("require-current with a stale CRL = %v %v, want deny %s", ok, code, emrtd.CodeCRLStale)

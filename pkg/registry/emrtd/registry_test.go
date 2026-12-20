@@ -33,7 +33,21 @@ func newReg(t *testing.T, anchors map[string][]*node) *Registry {
 	return r
 }
 
+// req builds a request in best-effort CRL mode unless ctx names a mode: most
+// tests are about other things than CRL coverage, and their PKI loads none.
+// reqDefault leaves the mode out.
 func req(country string, chain []*node, ctx map[string]interface{}) *authzen.EvaluationRequest {
+	if _, ok := ctx[ctxCRLMode]; !ok {
+		withMode := map[string]interface{}{ctxCRLMode: CRLModeBestEffort}
+		for k, v := range ctx {
+			withMode[k] = v
+		}
+		ctx = withMode
+	}
+	return reqDefault(country, chain, ctx)
+}
+
+func reqDefault(country string, chain []*node, ctx map[string]interface{}) *authzen.EvaluationRequest {
 	keys := make([]interface{}, len(chain))
 	for i, n := range chain {
 		keys[i] = n.b64()
@@ -939,6 +953,7 @@ func TestThroughManagerWithPolicy(t *testing.T) {
 		Name:        ActionName,
 		Registries:  []string{r.Info().Name},
 		Constraints: registry.PolicyConstraints{RequireKeyBinding: true, AllowedKeyTypes: []string{"x5c"}},
+		EMRTD:       &registry.EMRTDPolicyConstraints{CRLMode: CRLModeBestEffort},
 	})
 	mgr.SetPolicyManager(pm)
 

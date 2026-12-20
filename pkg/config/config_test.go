@@ -959,7 +959,7 @@ func TestValidateEMRTDPolicy(t *testing.T) {
 		{"crl unknown mode", &EMRTDPolicyConfig{CRLMode: "strict"}, "crl_mode"},
 		{"crl bad duration", &EMRTDPolicyConfig{CRLMode: "require-current", CRLMaxAge: "a week"}, "crl_max_age"},
 		{"crl negative duration", &EMRTDPolicyConfig{CRLMode: "require-current", CRLMaxAge: "-1h"}, "crl_max_age"},
-		{"crl max age without require-current", &EMRTDPolicyConfig{CRLMaxAge: "1h"}, "need crl_mode"},
+		{"crl max age with best-effort", &EMRTDPolicyConfig{CRLMode: "best-effort", CRLMaxAge: "1h"}, "need crl_mode"},
 		{"crl unknown country", &EMRTDPolicyConfig{CRLMode: "require-current", CRLExemptCountries: []string{"ZZZ"}}, "known ISO 3166-1"},
 		{"crl lower-case country", &EMRTDPolicyConfig{CRLMode: "require-current", CRLCountries: []string{"swe"}}, "alpha-3"},
 	}

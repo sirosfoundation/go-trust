@@ -553,7 +553,7 @@ func TestEMRTDPolicyConstraints_Validate(t *testing.T) {
 		{"crl unknown mode", &EMRTDPolicyConstraints{CRLMode: "strict"}, "crl_mode"},
 		{"crl wrong case", &EMRTDPolicyConstraints{CRLMode: "Require-Current"}, "crl_mode"},
 		{"crl negative max age", &EMRTDPolicyConstraints{CRLMode: "require-current", CRLMaxAge: -time.Hour}, "crl_max_age"},
-		{"crl max age without require-current", &EMRTDPolicyConstraints{CRLMaxAge: time.Hour}, "need crl_mode"},
+		{"crl max age with best-effort", &EMRTDPolicyConstraints{CRLMode: "best-effort", CRLMaxAge: time.Hour}, "need crl_mode"},
 		{"crl exemptions without require-current", &EMRTDPolicyConstraints{CRLMode: "best-effort", CRLExemptCountries: []string{"SWE"}}, "need crl_mode"},
 		{"crl lower-case country", &EMRTDPolicyConstraints{CRLMode: "require-current", CRLCountries: []string{"swe"}}, "alpha-3"},
 		{"crl overlapping lists", &EMRTDPolicyConstraints{CRLMode: "require-current", CRLCountries: []string{"SWE"}, CRLExemptCountries: []string{"SWE"}}, "both list"},
@@ -569,4 +569,11 @@ func TestEMRTDPolicyConstraints_Validate(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.wantErr)
 		})
 	}
+}
+
+// The CRL settings that refine require-current apply to the default mode too,
+// because require-current is the default.
+func TestValidateEMRTDCRL_DefaultModeTakesRequireCurrentSettings(t *testing.T) {
+	assert.NoError(t, ValidateEMRTDCRL("", time.Hour, []string{"SWE"}, nil))
+	assert.NoError(t, ValidateEMRTDCRL("", 0, nil, []string{"FRA"}))
 }

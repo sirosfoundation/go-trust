@@ -178,6 +178,12 @@ func TestPathLen_ThroughManager(t *testing.T) {
 		t.Helper()
 		mgr := registry.NewRegistryManager(registry.FirstMatch, 5*time.Second)
 		mgr.Register(r)
+		// The fixture loads no CRL: best-effort keeps CRL coverage out of a
+		// test about path length.
+		if policy == nil {
+			policy = &registry.EMRTDPolicyConstraints{}
+		}
+		policy.CRLMode = CRLModeBestEffort
 		pm := registry.NewPolicyManager()
 		pm.RegisterPolicy(&registry.Policy{Name: ActionName, Registries: []string{r.Info().Name}, EMRTD: policy})
 		mgr.SetPolicyManager(pm)
@@ -186,7 +192,7 @@ func TestPathLen_ThroughManager(t *testing.T) {
 		return resp.Decision
 	}
 
-	assert.True(t, run(t, nil, nil), "no emrtd block: default ignore")
+	assert.True(t, run(t, nil, nil), "no path length setting: default ignore")
 	assert.False(t, run(t, &registry.EMRTDPolicyConstraints{PathLenMode: "enforce"}, nil), "policy enforce")
 	assert.True(t, run(t, &registry.EMRTDPolicyConstraints{PathLenOverride: intp(1)}, nil), "policy override 1")
 	assert.False(t, run(t, &registry.EMRTDPolicyConstraints{PathLenOverride: intp(0)}, nil), "policy override 0")
@@ -197,7 +203,7 @@ func TestPathLen_ThroughManager(t *testing.T) {
 	assert.False(t, run(t, &registry.EMRTDPolicyConstraints{PathLenOverride: intp(0)},
 		map[string]interface{}{ctxPathLenOverride: 9}), "client raise override")
 	// ...nor impose enforcement where the policy has none.
-	assert.True(t, run(t, nil, map[string]interface{}{ctxPathLenMode: "enforce"}), "client enforce without policy")
+	assert.True(t, run(t, nil, map[string]interface{}{ctxPathLenMode: "enforce"}), "client enforce without a policy setting")
 	assert.True(t, run(t, &registry.EMRTDPolicyConstraints{},
 		map[string]interface{}{ctxPathLenOverride: 0}), "client override with empty emrtd block")
 }

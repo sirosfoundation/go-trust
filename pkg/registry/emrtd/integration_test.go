@@ -6,6 +6,7 @@ import (
 
 	"github.com/sirosfoundation/go-trust/pkg/authzen"
 	"github.com/sirosfoundation/go-trust/pkg/authzenclient"
+	"github.com/sirosfoundation/go-trust/pkg/registry"
 	"github.com/sirosfoundation/go-trust/pkg/testserver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,7 +22,15 @@ func TestHTTPEvaluation(t *testing.T) {
 	dsc := issue(t, s, newKey(t, kindBrainpool256), csca)
 	r := newReg(t, map[string][]*node{"DEU": {csca}})
 
-	srv := testserver.New(testserver.WithRegistry(r))
+	// The server's manager drops a client-supplied CRL mode, so the policy
+	// sets best-effort: the fixture loads no CRL.
+	pm := registry.NewPolicyManager()
+	pm.RegisterPolicy(&registry.Policy{
+		Name:       ActionName,
+		Registries: []string{r.Info().Name},
+		EMRTD:      &registry.EMRTDPolicyConstraints{CRLMode: CRLModeBestEffort},
+	})
+	srv := testserver.New(testserver.WithRegistry(r), testserver.WithPolicyManager(pm))
 	defer srv.Close()
 	client := authzenclient.New(srv.URL())
 

@@ -310,7 +310,8 @@ const (
 )
 
 // crlPolicy is the resolved CRL requirement for one evaluation. The zero value
-// is best-effort, which is the default behaviour.
+// is best-effort; crlPolicyFromContext resolves an absent setting to
+// require-current, the default.
 type crlPolicy struct {
 	require bool
 	maxAge  time.Duration
@@ -328,23 +329,23 @@ func (p crlPolicy) current(crl *crlData, now time.Time) bool {
 }
 
 // crlPolicyFromContext reads the policy-derived CRL setting for the claimed
-// state. Anything it cannot interpret is an error, so the caller denies: a
-// malformed control never silently degrades to best-effort.
+// state. An absent or empty setting is require-current: without a current CRL
+// the PDP cannot tell a valid document signer from a revoked one. Anything it
+// cannot interpret is an error, so the caller denies: a malformed control
+// never silently degrades to best-effort.
 func crlPolicyFromContext(ctx map[string]interface{}, country string) (crlPolicy, error) {
-	var p crlPolicy
+	p := crlPolicy{require: true}
 	raw, ok := ctx[ctxCRLMode]
-	if !ok || raw == nil {
-		return p, nil
-	}
 	mode, isStr := raw.(string)
 	switch {
+	case !ok || raw == nil:
 	case !isStr:
-		return p, fmt.Errorf("context.%s must be a string", ctxCRLMode)
-	case mode == CRLModeRequireCurrent:
-		p.require = true
-	case mode == CRLModeBestEffort || mode == "":
+		return crlPolicy{}, fmt.Errorf("context.%s must be a string", ctxCRLMode)
+	case mode == CRLModeRequireCurrent || mode == "":
+	case mode == CRLModeBestEffort:
+		p.require = false
 	default:
-		return p, fmt.Errorf("context.%s %q is not %q or %q", ctxCRLMode, mode, CRLModeBestEffort, CRLModeRequireCurrent)
+		return crlPolicy{}, fmt.Errorf("context.%s %q is not %q or %q", ctxCRLMode, mode, CRLModeBestEffort, CRLModeRequireCurrent)
 	}
 	if raw, ok := ctx[ctxCRLMaxAge]; ok && raw != nil {
 		s, isStr := raw.(string)
