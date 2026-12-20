@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"io"
 	"math/big"
 	"net/http"
@@ -31,10 +32,18 @@ type PKI struct {
 	CA    *x509.Certificate
 	CAKey *ecdsa.PrivateKey
 
-	mu         sync.Mutex
-	crl        []byte
-	crlStatus  int
-	ocspStatus int
+	mu             sync.Mutex
+	crl            []byte
+	crlPEM         bool
+	crlStatus      int
+	ocspStatus     int
+	ocspHTTPStatus int
+	responder      *x509.Certificate
+	responderKey   *ecdsa.PrivateKey
+
+	// OCSPValidity is how long after Now an OCSP response's nextUpdate is
+	// (an hour when zero).
+	OCSPValidity time.Duration
 
 	// CRLFetches and OCSPRequests count the requests served.
 	CRLFetches   atomic.Int32
@@ -47,7 +56,7 @@ var serials atomic.Int64
 // Publish is called, and its OCSP responder answers good.
 func New(t testing.TB) *PKI {
 	t.Helper()
-	p := &PKI{t: t, Now: time.Now(), crlStatus: http.StatusOK, ocspStatus: ocsp.Good}
+	p := &PKI{t: t, Now: time.Now(), crlStatus: http.StatusOK, ocspStatus: ocsp.Good, ocspHTTPStatus: http.StatusOK}
 	p.srv = httptest.NewServer(http.HandlerFunc(p.serve))
 	t.Cleanup(p.srv.Close)
 	p.CAKey = Key(t)
@@ -165,6 +174,46 @@ func (p *PKI) SetCRLStatus(status int) {
 	p.mu.Unlock()
 }
 
+// SetOCSPHTTPStatus makes the responder answer with status instead of an
+// OCSP response (when not 200).
+func (p *PKI) SetOCSPHTTPStatus(status int) {
+	p.mu.Lock()
+	p.ocspHTTPStatus = status
+	p.mu.Unlock()
+}
+
+// ServeCRLAsPEM makes the distribution point serve the CRL PEM-encoded.
+func (p *PKI) ServeCRLAsPEM() {
+	p.mu.Lock()
+	p.crlPEM = true
+	p.mu.Unlock()
+}
+
+// DelegateOCSP makes the responder sign with a delegated responder
+// certificate the CA issues, valid from notBefore to notAfter.
+func (p *PKI) DelegateOCSP(notBefore, notAfter time.Time) {
+	p.t.Helper()
+	key := Key(p.t)
+	cert := p.Issue(&x509.Certificate{
+		Subject:     pkix.Name{CommonName: "OCSP Responder"},
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning},
+	}, key, p.CA, p.CAKey)
+	// Issue sets a validity around Now; replace it as asked.
+	tmpl := *cert
+	tmpl.NotBefore, tmpl.NotAfter = notBefore, notAfter
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, p.CA, &key.PublicKey, p.CAKey)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if cert, err = x509.ParseCertificate(der); err != nil {
+		p.t.Fatal(err)
+	}
+	p.mu.Lock()
+	p.responder, p.responderKey = cert, key
+	p.mu.Unlock()
+}
+
 // SetOCSPStatus sets what the responder answers for every certificate:
 // ocsp.Good, ocsp.Revoked or ocsp.Unknown.
 func (p *PKI) SetOCSPStatus(status int) {
@@ -175,7 +224,8 @@ func (p *PKI) SetOCSPStatus(status int) {
 
 func (p *PKI) serve(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
-	crlStatus, crl, ocspStatus := p.crlStatus, p.crl, p.ocspStatus
+	crlStatus, crl, crlPEM, ocspStatus, ocspHTTP := p.crlStatus, p.crl, p.crlPEM, p.ocspStatus, p.ocspHTTPStatus
+	responder, responderKey := p.responder, p.responderKey
 	p.mu.Unlock()
 	switch r.URL.Path {
 	case "/ca.crl":
@@ -184,9 +234,16 @@ func (p *PKI) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		if crlPEM {
+			crl = pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: crl})
+		}
 		_, _ = w.Write(crl)
 	case "/ocsp":
 		p.OCSPRequests.Add(1)
+		if ocspHTTP != http.StatusOK {
+			w.WriteHeader(ocspHTTP)
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		req, err := ocsp.ParseRequest(body)
 		if err != nil {
@@ -199,10 +256,18 @@ func (p *PKI) serve(w http.ResponseWriter, r *http.Request) {
 			ThisUpdate:   p.Now.Add(-time.Minute),
 			NextUpdate:   p.Now.Add(time.Hour),
 		}
+		if p.OCSPValidity != 0 {
+			tmpl.NextUpdate = p.Now.Add(p.OCSPValidity)
+		}
 		if ocspStatus == ocsp.Revoked {
 			tmpl.RevokedAt = p.Now.Add(-time.Minute)
 		}
-		der, err := ocsp.CreateResponse(p.CA, p.CA, tmpl, p.CAKey)
+		signer, signerKey := p.CA, p.CAKey
+		if responder != nil {
+			signer, signerKey = responder, responderKey
+			tmpl.Certificate = responder
+		}
+		der, err := ocsp.CreateResponse(p.CA, signer, tmpl, signerKey)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			return

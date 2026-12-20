@@ -5,7 +5,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -286,4 +288,164 @@ func TestApplyRevocation(t *testing.T) {
 
 	deny := &authzen.EvaluationResponse{Decision: false}
 	assert.Same(t, deny, ApplyRevocation(deny, "reg", finding(rpcert.RevocationFail, rpcert.RevocationRevoked)))
+}
+
+func TestCheckOCSP_CacheKeepsExpiry(t *testing.T) {
+	ctx := context.Background()
+	p := newRevPKI(t)
+	p.OCSPValidity = 72 * time.Hour
+	leaf := p.Leaf("DS", false, true)
+	c := checkerFor(p)
+	start := p.Now
+	for _, after := range []time.Duration{0, 50 * time.Minute, 100 * time.Minute} {
+		p.Now = start.Add(after)
+		require.Equal(t, rpcert.RevocationGood, c.Check(ctx, leaf, p.CA).State)
+	}
+	assert.Equal(t, int32(2), p.OCSPRequests.Load(), "a cache hit at 50 minutes must not extend the hour")
+}
+
+func TestCheckOCSP_FailureCached(t *testing.T) {
+	ctx := context.Background()
+	p := newRevPKI(t)
+	p.SetOCSPHTTPStatus(http.StatusInternalServerError)
+	leaf := p.Leaf("DS", false, true)
+	c := checkerFor(p)
+	for range 3 {
+		assert.Equal(t, rpcert.RevocationUndetermined, c.Check(ctx, leaf, p.CA).State)
+	}
+	assert.Equal(t, int32(1), p.OCSPRequests.Load())
+	p.Now = p.Now.Add(2 * failedRevocationCacheTTL)
+	c.Check(ctx, leaf, p.CA)
+	assert.Equal(t, int32(2), p.OCSPRequests.Load(), "a failure is retried after its TTL")
+}
+
+func TestCheckOCSP_DelegatedResponder(t *testing.T) {
+	ctx := context.Background()
+	p := newRevPKI(t)
+	leaf := p.Leaf("DS", false, true)
+	p.DelegateOCSP(p.Now.Add(-time.Hour), p.Now.Add(time.Hour))
+	r := checkerFor(p).Check(ctx, leaf, p.CA)
+	assert.Equal(t, rpcert.RevocationGood, r.State, r.Detail)
+
+	p.DelegateOCSP(p.Now.Add(-2*time.Hour), p.Now.Add(-time.Hour))
+	r = checkerFor(p).Check(ctx, leaf, p.CA)
+	assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+	assert.Contains(t, r.Detail, "delegated responder")
+}
+
+func TestCheck_StopsWhenCancelled(t *testing.T) {
+	p := newRevPKI(t)
+	p.Publish(revocationtest.CRL{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := checkerFor(p).Check(ctx, p.Leaf("DS", true, true), p.CA)
+	assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+	assert.Contains(t, r.Detail, "stopped")
+	assert.NotContains(t, r.Detail, p.CRLURL(), "no distribution point is tried once cancelled")
+	assert.NotContains(t, r.Detail, p.OCSPURL(), "no responder is tried once cancelled")
+}
+
+func TestApplyRevocation_NamesTheRevokedCertificate(t *testing.T) {
+	allow := &authzen.EvaluationResponse{Decision: true}
+	p := PathRevocation{Mode: rpcert.RevocationFail, State: rpcert.RevocationRevoked, Certificates: []CertRevocation{
+		{Subject: "CN=Leaf", State: rpcert.RevocationUndetermined},
+		{Subject: "CN=Intermediate", State: rpcert.RevocationRevoked},
+	}}
+	r := ApplyRevocation(allow, "reg", p)
+	assert.Contains(t, r.Context.Reason["error"], "CN=Intermediate")
+	assert.NotContains(t, r.Context.Reason["error"], "CN=Leaf")
+}
+
+func TestCheckCRL_MoreCases(t *testing.T) {
+	ctx := context.Background()
+	t.Run("PEM-encoded CRL", func(t *testing.T) {
+		p := newRevPKI(t)
+		p.ServeCRLAsPEM()
+		leaf := p.Leaf("DS", true, false)
+		p.Publish(revocationtest.CRL{Revoked: []*x509.Certificate{leaf}})
+		assert.Equal(t, rpcert.RevocationRevoked, checkerFor(p).Check(ctx, leaf, p.CA).State)
+	})
+	t.Run("issuer key without cRLSign", func(t *testing.T) {
+		p := newRevPKI(t)
+		p.Publish(revocationtest.CRL{})
+		issuer := *p.CA
+		issuer.KeyUsage = x509.KeyUsageCertSign
+		r := checkerFor(p).Check(ctx, p.Leaf("DS", true, false), &issuer)
+		assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+		assert.Contains(t, r.Detail, "cRLSign")
+	})
+	t.Run("malformed issuingDistributionPoint", func(t *testing.T) {
+		p := newRevPKI(t)
+		p.Publish(revocationtest.CRL{Extensions: []pkix.Extension{{Id: oidExtIssuingDistributionPoint, Critical: true, Value: []byte{0x04, 0x00}}}})
+		assert.Equal(t, rpcert.RevocationUndetermined, checkerFor(p).Check(ctx, p.Leaf("DS", true, false), p.CA).State)
+	})
+	t.Run("issuingDistributionPoint relative to the issuer", func(t *testing.T) {
+		p := newRevPKI(t)
+		// distributionPoint [0] { nameRelativeToCRLIssuer [1] { SET {} } }
+		idp := []byte{0x30, 0x06, 0xa0, 0x04, 0xa1, 0x02, 0x31, 0x00}
+		p.Publish(revocationtest.CRL{Extensions: []pkix.Extension{{Id: oidExtIssuingDistributionPoint, Critical: true, Value: idp}}})
+		r := checkerFor(p).Check(ctx, p.Leaf("DS", true, false), p.CA)
+		assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+		assert.Contains(t, r.Detail, "relative")
+	})
+	t.Run("attribute-certificate scope", func(t *testing.T) {
+		p := newRevPKI(t)
+		p.Publish(revocationtest.CRL{Extensions: []pkix.Extension{{Id: oidExtIssuingDistributionPoint, Critical: true, Value: []byte{0x30, 0x03, 0x85, 0x01, 0xff}}}})
+		assert.Equal(t, rpcert.RevocationUndetermined, checkerFor(p).Check(ctx, p.Leaf("DS", true, false), p.CA).State)
+	})
+	t.Run("end-entity scope for a CA", func(t *testing.T) {
+		p := newRevPKI(t)
+		p.Publish(revocationtest.CRL{Extensions: []pkix.Extension{idpExt(t, p.CRLURL(), 1)}})
+		ca := p.Issue(&x509.Certificate{
+			Subject:               pkix.Name{CommonName: "Sub CA"},
+			IsCA:                  true,
+			BasicConstraintsValid: true,
+			KeyUsage:              x509.KeyUsageCertSign,
+			CRLDistributionPoints: []string{p.CRLURL()},
+		}, revocationtest.Key(t), p.CA, p.CAKey)
+		assert.Equal(t, rpcert.RevocationUndetermined, checkerFor(p).Check(ctx, ca, p.CA).State)
+	})
+	t.Run("weak signature algorithm", func(t *testing.T) {
+		c := NewX509RevocationChecker(X509RevocationCheckerConfig{})
+		err := c.checkCRLSignature(&x509.RevocationList{SignatureAlgorithm: x509.SHA1WithRSA}, &x509.Certificate{})
+		assert.ErrorContains(t, err, "not accepted")
+	})
+}
+
+func TestRevocationCacheEviction(t *testing.T) {
+	c := NewX509RevocationChecker(X509RevocationCheckerConfig{})
+	now := time.Now()
+	for i := range maxRevocationCacheEntries {
+		expires := now.Add(time.Hour)
+		if i%2 == 0 {
+			expires = now.Add(-time.Minute)
+		}
+		c.crls[fmt.Sprint(i)] = &cachedCRL{expires: expires}
+	}
+	c.evictCRLs(now)
+	assert.Less(t, len(c.crls), maxRevocationCacheEntries)
+	for _, e := range c.crls {
+		assert.True(t, now.Before(e.expires), "expired entries go first")
+	}
+}
+
+func TestRevocationFetchLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(make([]byte, 64))
+	}))
+	t.Cleanup(srv.Close)
+	c := NewX509RevocationChecker(X509RevocationCheckerConfig{AllowPrivateIPs: true})
+	_, err := c.get(context.Background(), srv.URL, 16)
+	assert.ErrorContains(t, err, "larger than")
+	body, err := c.get(context.Background(), srv.URL, 64)
+	require.NoError(t, err)
+	assert.Len(t, body, 64)
+}
+
+func TestRevocationSettings_DefaultCheckerIsShared(t *testing.T) {
+	a := RevocationSettings{}.checker()
+	require.NotNil(t, a)
+	assert.Same(t, a, RevocationSettings{Mode: rpcert.RevocationWarn}.checker())
+	own := NewX509RevocationChecker(X509RevocationCheckerConfig{})
+	assert.Same(t, own, RevocationSettings{Checker: own}.checker())
 }

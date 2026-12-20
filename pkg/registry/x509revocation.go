@@ -169,6 +169,7 @@ type cachedCRL struct {
 
 type cachedOCSP struct {
 	der     []byte
+	err     error
 	expires time.Time
 }
 
@@ -313,8 +314,14 @@ func (p PathRevocation) Details() map[string]interface{} {
 	}
 }
 
-// firstProblem returns the first certificate that is not good.
+// firstProblem returns the certificate the path's state is about: the first
+// revoked one when the path is revoked, otherwise the first that is not good.
 func (p PathRevocation) firstProblem() (CertRevocation, bool) {
+	for _, c := range p.Certificates {
+		if c.State == rpcert.RevocationRevoked {
+			return c, true
+		}
+	}
 	for _, c := range p.Certificates {
 		if c.State != rpcert.RevocationGood {
 			return c, true
@@ -405,6 +412,9 @@ func (c *X509RevocationChecker) Check(ctx context.Context, cert, issuer *x509.Ce
 	}
 	var problems []string
 	for _, dp := range dps {
+		if ctx.Err() != nil {
+			break
+		}
 		state, err := c.checkCRL(ctx, dp, cert, issuer)
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("CRL %s: %v", dp, err))
@@ -417,6 +427,9 @@ func (c *X509RevocationChecker) Check(ctx context.Context, cert, issuer *x509.Ce
 		return out
 	}
 	for _, uri := range responders {
+		if ctx.Err() != nil {
+			break
+		}
 		state, err := c.checkOCSP(ctx, uri, cert, issuer)
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("OCSP %s: %v", uri, err))
@@ -427,6 +440,9 @@ func (c *X509RevocationChecker) Check(ctx context.Context, cert, issuer *x509.Ce
 			out.Detail = "reported revoked by OCSP responder " + uri
 		}
 		return out
+	}
+	if err := ctx.Err(); err != nil {
+		problems = append(problems, "stopped: "+err.Error())
 	}
 	out.Detail = strings.Join(problems, "; ")
 	return out
@@ -704,73 +720,82 @@ func (c *X509RevocationChecker) fetchCRL(ctx context.Context, uri string) *cache
 }
 
 // checkOCSP asks the responder at uri about cert. The response must be
-// signed by the issuer or by a responder the issuer delegated to, and be
-// current.
+// signed by the issuer or by a responder the issuer delegated to. A good
+// answer must be current; a revoked one counts whenever it was signed, as a
+// verified CRL listing does: revocation is not undone by time.
 func (c *X509RevocationChecker) checkOCSP(ctx context.Context, uri string, cert, issuer *x509.Certificate) (rpcert.RevocationState, error) {
 	reqDER, err := ocsp.CreateRequest(cert, issuer, &ocsp.RequestOptions{Hash: crypto.SHA256})
 	if err != nil {
 		return "", fmt.Errorf("build request: %w", err)
 	}
+	der, err := c.ocspResponse(ctx, uri, reqDER)
+	if err != nil {
+		return "", err
+	}
+	now := c.now()
+	resp, err := ocsp.ParseResponseForCert(der, cert, issuer)
+	if err != nil {
+		return "", fmt.Errorf("response: %w", err)
+	}
+	if resp.Certificate != nil && (now.Before(resp.Certificate.NotBefore) || now.After(resp.Certificate.NotAfter)) {
+		return "", errors.New("the delegated responder certificate is not valid now")
+	}
+	switch {
+	case resp.Status == ocsp.Revoked:
+		return rpcert.RevocationRevoked, nil
+	case resp.ThisUpdate.After(now.Add(revocationClockSkew)):
+		return "", errors.New("thisUpdate is in the future")
+	case resp.NextUpdate.IsZero() || !now.Before(resp.NextUpdate):
+		return "", errors.New("the response is not current")
+	case resp.Status == ocsp.Good:
+		return rpcert.RevocationGood, nil
+	default:
+		return "", errors.New("the responder does not know the certificate")
+	}
+}
+
+// ocspResponse returns the responder's answer to reqDER, from the cache or
+// fetched. A fetched answer is cached until its nextUpdate (an hour at
+// most); a failed fetch or an answer that does not parse, for a minute. A
+// cache hit keeps the entry's expiry.
+func (c *X509RevocationChecker) ocspResponse(ctx context.Context, uri string, reqDER []byte) ([]byte, error) {
 	key := uri + " " + string(reqDER)
 	now := c.now()
 	c.mu.Lock()
 	cached, ok := c.ocsps[key]
 	c.mu.Unlock()
-	var der []byte
 	if ok && now.Before(cached.expires) {
-		der = cached.der
-	} else {
-		ch := c.group.DoChan("ocsp "+key, func() (interface{}, error) {
-			return c.post(context.WithoutCancel(ctx), uri, reqDER)
-		})
-		select {
-		case res := <-ch:
-			if res.Err != nil {
-				return "", res.Err
-			}
-			der = res.Val.([]byte)
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
+		return cached.der, cached.err
 	}
-	resp, err := ocsp.ParseResponseForCert(der, cert, issuer)
-	if err != nil {
-		return "", fmt.Errorf("response: %w", err)
-	}
-	if resp.Certificate != nil {
-		// A delegated responder must itself be valid now.
-		if now.Before(resp.Certificate.NotBefore) || now.After(resp.Certificate.NotAfter) {
-			return "", errors.New("the delegated responder certificate is not valid now")
-		}
-	}
-	if resp.Status == ocsp.Revoked {
-		return rpcert.RevocationRevoked, nil
-	}
-	if resp.ThisUpdate.After(now.Add(revocationClockSkew)) {
-		return "", errors.New("thisUpdate is in the future")
-	}
-	if resp.NextUpdate.IsZero() || !now.Before(resp.NextUpdate) {
-		return "", errors.New("the response is not current")
-	}
-	expires := now.Add(maxRevocationCacheTTL)
-	if resp.NextUpdate.Before(expires) {
-		expires = resp.NextUpdate
-	}
-	c.mu.Lock()
-	if len(c.ocsps) >= maxRevocationCacheEntries {
-		for k, e := range c.ocsps {
-			if !now.Before(e.expires) || len(c.ocsps) >= maxRevocationCacheEntries {
-				delete(c.ocsps, k)
+	ch := c.group.DoChan("ocsp "+key, func() (interface{}, error) {
+		der, err := c.post(context.WithoutCancel(ctx), uri, reqDER)
+		e := &cachedOCSP{der: der, err: err, expires: now.Add(failedRevocationCacheTTL)}
+		if err == nil {
+			if r, perr := ocsp.ParseResponse(der, nil); perr == nil && r.NextUpdate.After(now) {
+				e.expires = now.Add(maxRevocationCacheTTL)
+				if r.NextUpdate.Before(e.expires) {
+					e.expires = r.NextUpdate
+				}
 			}
 		}
-	}
-	c.ocsps[key] = &cachedOCSP{der: der, expires: expires}
-	c.mu.Unlock()
-	switch resp.Status {
-	case ocsp.Good:
-		return rpcert.RevocationGood, nil
-	default:
-		return "", errors.New("the responder does not know the certificate")
+		c.mu.Lock()
+		if len(c.ocsps) >= maxRevocationCacheEntries {
+			for k, old := range c.ocsps {
+				if !now.Before(old.expires) || len(c.ocsps) >= maxRevocationCacheEntries {
+					delete(c.ocsps, k)
+				}
+			}
+		}
+		c.ocsps[key] = e
+		c.mu.Unlock()
+		return e, nil
+	})
+	select {
+	case res := <-ch:
+		e := res.Val.(*cachedOCSP)
+		return e.der, e.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 

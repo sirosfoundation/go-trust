@@ -3,6 +3,7 @@ package mdocrical
 import (
 	"context"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"testing"
 	"time"
 
@@ -97,5 +98,37 @@ func TestEvaluate_Revocation(t *testing.T) {
 				t.Errorf("off reports reason.revocation = %v", rev)
 			}
 		})
+	}
+}
+
+// With a cross-signed intermediate the chain verifies along two paths;
+// revocation is checked only on the path whose entry governs the trust
+// constraints.
+func TestResolveCertificateInfo_OnePathForRevocation(t *testing.T) {
+	p := revocationtest.New(t)
+	other := revocationtest.New(t)
+	interKey := revocationtest.Key(t)
+	interTmpl := func() *x509.Certificate {
+		return &x509.Certificate{
+			Subject:               pkix.Name{CommonName: "Reader Intermediate"},
+			IsCA:                  true,
+			BasicConstraintsValid: true,
+			KeyUsage:              x509.KeyUsageCertSign,
+		}
+	}
+	viaP := p.Issue(interTmpl(), interKey, p.CA, p.CAKey)
+	viaOther := p.Issue(interTmpl(), interKey, other.CA, other.CAKey)
+	leaf := p.Issue(&x509.Certificate{Subject: pkix.Name{CommonName: "Reader"}, KeyUsage: x509.KeyUsageDigitalSignature}, revocationtest.Key(t), viaP, interKey)
+
+	infos := []RICALCertificateInfo{
+		{Certificate: p.CA.Raw, IsTrustAnchor: true},
+		{Certificate: other.CA.Raw, IsTrustAnchor: true},
+	}
+	_, _, _, paths, err := resolveCertificateInfo([]*x509.Certificate{leaf, viaP, viaOther}, infos, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 1 {
+		t.Fatalf("got %d paths, want the governing one", len(paths))
 	}
 }

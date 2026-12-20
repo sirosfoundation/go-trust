@@ -558,7 +558,9 @@ func resolveCertificateInfo(chain []*x509.Certificate, infos []RICALCertificateI
 		for k, c := range verifiedChain {
 			for i, infoCert := range parsed {
 				if infoCert != nil && c.Equal(infoCert) {
-					return &infos[i], i, intermediatesBelow(k), verifiedChains, nil
+					// Revocation is checked on this path only: the one whose
+					// entry governs the trust constraints.
+					return &infos[i], i, intermediatesBelow(k), [][]*x509.Certificate{verifiedChain}, nil
 				}
 			}
 		}
