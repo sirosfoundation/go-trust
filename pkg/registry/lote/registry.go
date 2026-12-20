@@ -122,6 +122,11 @@ type Config struct {
 	// Inject a real implementation pointing at the national common REST API
 	// (GET /wrp) for production APTITUDE/EUDI deployments.
 	RegisterClient rpcert.NationalRegisterClient
+
+	// Revocation is how the certificates on a validated path are checked for
+	// revocation. The zero value checks in fail mode: a revoked certificate,
+	// or one whose status cannot be determined, is denied.
+	Revocation registry.RevocationSettings
 }
 
 // Registry is a TrustRegistry backed by ETSI TS 119 602 LoTE documents.
@@ -802,7 +807,7 @@ func (r *Registry) validateX5CChain(ev *evaluation, req *authzen.EvaluationReque
 		}
 		resp := r.buildSuccessResponseFor(ent, anchorKeyHash(chains), ent.entityID, ent.territory, "x5c chain validates against trust anchor for entity", credentialTypes)
 		registry.ApplyEnrichmentToResponse(resp, enrichment)
-		return resp
+		return registry.ApplyRevocation(resp, r.config.Name, registry.CheckPathRevocation(ev.ctx, r.config.Revocation, chains))
 	}
 	return nil
 }
@@ -955,7 +960,8 @@ func (r *Registry) validateX5CChainCA(ev *evaluation, req *authzen.EvaluationReq
 		opts.Intermediates = intermediates
 	}
 
-	if _, err := certs[0].Verify(opts); err != nil {
+	chains, err := certs[0].Verify(opts)
+	if err != nil {
 		return nil // chain does not validate against any listed CA
 	}
 
@@ -1018,7 +1024,7 @@ func (r *Registry) validateX5CChainCA(ev *evaluation, req *authzen.EvaluationReq
 		fmt.Sprintf("x5c chain validates against CA-anchored entity %q for subject", matchedID),
 		credentialTypes)
 	registry.ApplyEnrichmentToResponse(resp, enrichment)
-	return resp
+	return registry.ApplyRevocation(resp, r.config.Name, registry.CheckPathRevocation(ev.ctx, r.config.Revocation, chains))
 }
 
 // findMatchingEntityForChain identifies which listed entity's cert pool the given

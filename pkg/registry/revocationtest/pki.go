@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sirosfoundation/go-trust/pkg/authzen"
 	"golang.org/x/crypto/ocsp"
 )
 
@@ -304,5 +305,69 @@ func (p *PKI) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(der)
 	default:
 		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+// Evaluator evaluates leaf, issued by the PKI's CA, with a registry whose
+// revocation_mode is mode ("" when absent) and which reaches the PKI's
+// endpoints. It returns the registry's response.
+type Evaluator func(t *testing.T, mode string, leaf *x509.Certificate) *authzen.EvaluationResponse
+
+// RunRegistryCases runs the revocation cases every chain-validating registry
+// must pass. newLeaf issues a leaf the registry accepts, naming the CRL
+// distribution point when crl is set; nil means p.Leaf.
+func RunRegistryCases(t *testing.T, p *PKI, newLeaf func(cn string, crl bool) *x509.Certificate, eval Evaluator) {
+	t.Helper()
+	if newLeaf == nil {
+		newLeaf = func(cn string, crl bool) *x509.Certificate { return p.Leaf(cn, crl, false) }
+	}
+	good := newLeaf("Good", true)
+	revoked := newLeaf("Revoked", true)
+	unpointed := newLeaf("Unpointed", false)
+	p.Publish(CRL{Revoked: []*x509.Certificate{revoked}})
+
+	tests := []struct {
+		name     string
+		mode     string
+		leaf     *x509.Certificate
+		allowed  bool
+		code     string
+		noAnswer bool
+		state    string
+	}{
+		{name: "absent setting, good", leaf: good, allowed: true, state: "good"},
+		{name: "absent setting, revoked", leaf: revoked, code: "certificate_revoked"},
+		{name: "absent setting, no revocation pointer", leaf: unpointed, code: "revocation_undetermined", noAnswer: true},
+		{name: "fail, revoked", mode: "fail", leaf: revoked, code: "certificate_revoked"},
+		{name: "warn, revoked", mode: "warn", leaf: revoked, allowed: true, state: "revoked"},
+		{name: "off, revoked", mode: "off", leaf: revoked, allowed: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := eval(t, tt.mode, tt.leaf)
+			if resp == nil {
+				t.Fatal("no response")
+			}
+			if resp.Decision != tt.allowed {
+				t.Fatalf("decision = %v, want %v: %+v", resp.Decision, tt.allowed, resp.Context)
+			}
+			reason := map[string]interface{}{}
+			if resp.Context != nil && resp.Context.Reason != nil {
+				reason = resp.Context.Reason
+			}
+			if tt.code != "" && reason["code"] != tt.code {
+				t.Errorf("code = %v, want %s", reason["code"], tt.code)
+			}
+			if resp.CouldNotEvaluate() != tt.noAnswer {
+				t.Errorf("CouldNotEvaluate = %v, want %v", resp.CouldNotEvaluate(), tt.noAnswer)
+			}
+			rev, _ := reason["revocation"].(map[string]interface{})
+			switch {
+			case tt.state != "" && (rev == nil || rev["state"] != tt.state):
+				t.Errorf("reason.revocation = %v, want state %s", rev, tt.state)
+			case tt.mode == "off" && rev != nil:
+				t.Errorf("off reports reason.revocation = %v", rev)
+			}
+		})
 	}
 }

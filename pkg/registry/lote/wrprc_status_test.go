@@ -77,7 +77,7 @@ func TestEvaluate_X5C_WRPRCStatusIsCheckedOutsideTheLock(t *testing.T) {
 	dir := t.TempDir()
 	sources := []string{writeLoTE(t, dir, "access.json", accessLote), writeLoTE(t, dir, "registrar.json", registrarLote)}
 
-	_, err := New(Config{Sources: sources, WRPRCStatusUndetermined: "maybe"})
+	_, err := New(Config{Revocation: revocationOff, Sources: sources, WRPRCStatusUndetermined: "maybe"})
 	require.ErrorContains(t, err, "wrprc_status_undetermined")
 
 	statusList := func(status byte) []byte {
@@ -93,6 +93,7 @@ func TestEvaluate_X5C_WRPRCStatusIsCheckedOutsideTheLock(t *testing.T) {
 	}
 	fetcher := &lockProbingFetcher{token: statusList(0)}
 	reg, err := New(Config{
+		Revocation:         revocationOff,
 		Sources:            sources,
 		WRPRCSchemeTypes:   []string{"https://registry.example/schemes/registrar"},
 		WRPRCStatusFetcher: fetcher,

@@ -156,6 +156,11 @@ type TSLConfig struct {
 
 	// Logger for structured logging. May be nil.
 	Logger *slog.Logger
+
+	// Revocation is how the certificates on a validated path are checked for
+	// revocation. The zero value checks in fail mode: a revoked certificate,
+	// or one whose status cannot be determined, is denied.
+	Revocation registry.RevocationSettings
 }
 
 // TSLRegistry implements TrustRegistry for ETSI TS 119 612 Trust Status Lists.
@@ -1276,7 +1281,7 @@ func (r *TSLRegistry) Evaluate(ctx context.Context, req *authzen.EvaluationReque
 		},
 	}
 	registry.ApplyEnrichmentToResponse(resp, enrichment)
-	return resp, nil
+	return registry.ApplyRevocation(resp, r.config.Name, registry.CheckPathRevocation(ctx, r.config.Revocation, chains)), nil
 }
 
 // SupportedResourceTypes returns the resource types this registry can handle.

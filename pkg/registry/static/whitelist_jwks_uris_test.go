@@ -296,7 +296,7 @@ func mldsaChain(t *testing.T) (rootPEM []byte, leafDER []byte, rootTmpl, leafTmp
 
 func TestWhitelist_SystemCA_MLDSAChain(t *testing.T) {
 	rootPEM, leafDER, rootTmpl, leafTmpl, leafKey := mldsaChain(t)
-	reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+	reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 		Lists:                  map[string][]string{"verifiers": {"x509_san_dns:verifier.example.com"}},
 		Actions:                map[string]string{"credential-verifier": "verifiers"},
 		TrustX509ViaSystemCA:   true,
@@ -534,7 +534,7 @@ func TestWhitelist_JWKSURIs_ExactBindingAuthoritative(t *testing.T) {
 // cannot switch off the certificate fallback for a subject a prefix admits.
 func TestWhitelist_JWKSURIs_UnlistedMappingIgnored(t *testing.T) {
 	rootPEM, leafDER, _, _, _ := mldsaChain(t)
-	reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+	reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 		Lists:                  map[string][]string{"verifiers": {"x509_san_dns:verifier*"}},
 		Actions:                map[string]string{"credential-verifier": "verifiers"},
 		TrustX509ViaSystemCA:   true,

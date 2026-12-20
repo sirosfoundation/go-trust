@@ -20,12 +20,13 @@ import (
 // the complexity of ETSI Trust Status Lists or other frameworks.
 //
 // Limitations:
-//   - Does not check certificate revocation (CRL/OCSP)
+//   - Checks certificate revocation (CRL, then OCSP) as its revocation settings say
 //   - Does not enforce specific trust frameworks or service types
 //   - Trust is based solely on the system CA bundle
 type SystemCertPoolRegistry struct {
 	name        string
 	description string
+	revocation  registry.RevocationSettings
 	certPool    *x509.CertPool
 	loadedAt    time.Time
 	mu          sync.RWMutex
@@ -40,6 +41,11 @@ type SystemCertPoolConfig struct {
 
 	// Description provides additional context about this registry
 	Description string
+
+	// Revocation is how the certificates on a validated path are checked for
+	// revocation. The zero value checks in fail mode: a revoked certificate,
+	// or one whose status cannot be determined, is denied.
+	Revocation registry.RevocationSettings
 }
 
 // NewSystemCertPoolRegistry creates a new registry that uses the system
@@ -55,6 +61,7 @@ func NewSystemCertPoolRegistry(cfg SystemCertPoolConfig) (*SystemCertPoolRegistr
 	r := &SystemCertPoolRegistry{
 		name:        cfg.Name,
 		description: cfg.Description,
+		revocation:  cfg.Revocation,
 	}
 
 	if err := r.loadSystemCertPool(); err != nil {
@@ -210,7 +217,7 @@ func (r *SystemCertPoolRegistry) Evaluate(ctx context.Context, req *authzen.Eval
 	// authenticated. SAN identifiers still need the client_id binding, which
 	// DeriveCertVerifierIDs checks itself (this registry does not).
 	registry.AddVerifierIDs(resp, req, registry.DeriveCertVerifierIDs(req, certs[0], true))
-	return resp, nil
+	return registry.ApplyRevocation(resp, r.name, registry.CheckPathRevocation(ctx, r.revocation, chains)), nil
 }
 
 // SupportedResourceTypes returns the resource types this registry can handle.

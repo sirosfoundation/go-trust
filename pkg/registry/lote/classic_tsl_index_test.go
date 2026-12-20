@@ -40,7 +40,7 @@ func TestClassicTSL_TargetMustDeclareClassicType(t *testing.T) {
 			lotl := f.plainLoTL(base+".json", classicPointer(tsl))
 			var buf bytes.Buffer
 
-			reg, err := New(Config{LoTLSources: []string{lotl}, Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+			reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{lotl}, Logger: slog.New(slog.NewTextHandler(&buf, nil))})
 			require.NoError(t, err)
 			assert.Empty(t, reg.lotes)
 			assert.False(t, listsCert(t, reg, svcCA, svcKey))
@@ -57,7 +57,7 @@ func TestClassicTSL_UntrustedEntityNotReachableByID(t *testing.T) {
 	granted := f.writeFile("granted.xml", classicTSLXML(false, "", classicSvc{grantedCA, svcStatusGranted}))
 	lotl := f.plainLoTL("lotl.json", classicPointer(revoked), classicPointer(granted))
 
-	reg, err := New(Config{LoTLSources: []string{lotl}})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{lotl}})
 	require.NoError(t, err)
 	// Resolution-only lookup by the qualified entity id.
 	assert.False(t, evaluates(t, reg, revoked+"#tsp0-svc0"), "entity whose only service is revoked must not be resolvable")
@@ -123,7 +123,7 @@ func TestClassicTSL_JSONMimeTypeKeepsLoTERouting(t *testing.T) {
 	ptr.LoTEQualifiers[0].MimeType = "application/json"
 	lotl := f.plainLoTL("lotl.json", ptr)
 
-	reg, err := New(Config{LoTLSources: []string{lotl}})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{lotl}})
 	require.NoError(t, err)
 	assert.True(t, evaluates(t, reg, "https://json-lote.example"))
 
@@ -139,7 +139,7 @@ func TestClassicTSL_SkippedCountIsPerRefresh(t *testing.T) {
 	f := newJWSFixture(t)
 	lotl := f.plainLoTL("lotl.json", classicPointer(filepath.Join(f.dir, "missing.xml")))
 	var buf bytes.Buffer
-	reg, err := New(Config{LoTLSources: []string{lotl}, Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{lotl}, Logger: slog.New(slog.NewTextHandler(&buf, nil))})
 	require.NoError(t, err)
 	buf.Reset()
 	require.NoError(t, reg.Refresh(context.Background()))

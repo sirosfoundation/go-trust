@@ -264,6 +264,7 @@ func TestNew_TrustAnchorProviderError(t *testing.T) {
 	path := writeEmptyLoTE(t)
 
 	cfg := Config{
+		Revocation:          revocationOff,
 		Sources:             []string{path},
 		TrustAnchorProvider: &failingTAProvider{},
 	}
@@ -286,7 +287,7 @@ func TestEvaluate_RegisterFallback_Grants(t *testing.T) {
 		RPIdentifier:       "https://example.com/rp",
 		RegistrationStatus: rpcert.StatusRegistered,
 	}}
-	r, err := New(Config{Sources: []string{path}, RegisterClient: rc})
+	r, err := New(Config{Revocation: revocationOff, Sources: []string{path}, RegisterClient: rc})
 	require.NoError(t, err)
 
 	resp, err := r.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -301,7 +302,7 @@ func TestEvaluate_RegisterFallback_Grants(t *testing.T) {
 func TestEvaluate_RegisterFallback_Denies_WhenRegisterFails(t *testing.T) {
 	path := writeEmptyLoTE(t)
 	rc := &stubRegisterClient{err: fmt.Errorf("register unavailable")}
-	r, err := New(Config{Sources: []string{path}, RegisterClient: rc})
+	r, err := New(Config{Revocation: revocationOff, Sources: []string{path}, RegisterClient: rc})
 	require.NoError(t, err)
 
 	resp, err := r.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -321,7 +322,7 @@ func TestEvaluate_RegisterFallback_NotCalledWhenEntityInLoTE(t *testing.T) {
 	path := writeLoTE(t, t.TempDir(), "lote.json", lote)
 
 	rc := &stubRegisterClient{}
-	r, err := New(Config{Sources: []string{path}, RegisterClient: rc})
+	r, err := New(Config{Revocation: revocationOff, Sources: []string{path}, RegisterClient: rc})
 	require.NoError(t, err)
 
 	r.Evaluate(context.Background(), &authzen.EvaluationRequest{

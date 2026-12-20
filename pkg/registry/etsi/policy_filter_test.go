@@ -335,6 +335,7 @@ func TestTSLRegistry_Evaluate_X5CIntermediateWithFilter(t *testing.T) {
 	_, leafDER, _ := generateSignedCertificate(t, "Leaf Cert", false, intermediateCert, intermediateKey)
 
 	reg, err := NewTSLRegistry(TSLConfig{
+		Revocation: revocationOff,
 		Name:       "intermediate-filter-test",
 		CertBundle: certPath,
 	})

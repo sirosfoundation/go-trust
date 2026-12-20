@@ -23,7 +23,7 @@ func TestVerifyJWS_LoTL_SharedVisitedDoesNotBypassTopLevel(t *testing.T) {
 	tamperFile(t, b)
 	a := f.lotl("a.jws", lotlPointer(b, etsi119602.LoTLTypeEU, "EU"))
 
-	_, err := New(Config{LoTLSources: []string{a, b}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
+	_, err := New(Config{Revocation: revocationOff, LoTLSources: []string{a, b}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "signature verification failed")
 }
@@ -50,7 +50,7 @@ func TestVerifyJWS_LoTL_CycleStillCut(t *testing.T) {
 	f.signedFile("a.jws", mk(pathB))
 	f.signedFile("b.jws", mk(pathA))
 
-	reg, err := New(Config{LoTLSources: []string{pathA}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{pathA}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
 	require.NoError(t, err)
 	assert.True(t, reg.Healthy())
 }
@@ -59,13 +59,13 @@ func TestVerifyJWS_FetchFailureAndGarbagePayload(t *testing.T) {
 	f := newJWSFixture(t)
 
 	t.Run("missing source", func(t *testing.T) {
-		_, err := New(Config{Sources: []string{filepath.Join(f.dir, "missing.jws")}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
+		_, err := New(Config{Revocation: revocationOff, Sources: []string{filepath.Join(f.dir, "missing.jws")}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to fetch raw LoTE")
 	})
 	t.Run("validly signed non-LoTE payload", func(t *testing.T) {
 		src := f.signedFile("garbage.jws", []byte(`not json`))
-		_, err := New(Config{Sources: []string{src}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
+		_, err := New(Config{Revocation: revocationOff, Sources: []string{src}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to parse verified LoTE")
 	})

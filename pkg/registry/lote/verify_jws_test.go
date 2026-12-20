@@ -107,7 +107,7 @@ func TestVerifyJWS_DirectSource_Valid(t *testing.T) {
 	f := newJWSFixture(t)
 	src := f.lote("se.jws", "https://signed.example.com")
 
-	reg, err := New(Config{Sources: []string{src}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{src}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
 	require.NoError(t, err)
 	assert.True(t, evaluates(t, reg, "https://signed.example.com"))
 }
@@ -117,7 +117,7 @@ func TestVerifyJWS_DirectSource_BadSignature(t *testing.T) {
 	src := f.lote("se.jws", "https://signed.example.com")
 	tamperFile(t, src)
 
-	_, err := New(Config{Sources: []string{src}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
+	_, err := New(Config{Revocation: revocationOff, Sources: []string{src}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "signature verification failed")
 }
@@ -126,7 +126,7 @@ func TestVerifyJWS_DirectSource_UnsignedRejected(t *testing.T) {
 	f := newJWSFixture(t)
 	path := writeLoTE(t, f.dir, "plain.json", minimalLoTE("SE", simpleEntity("https://x.example.com")))
 
-	_, err := New(Config{Sources: []string{path}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
+	_, err := New(Config{Revocation: revocationOff, Sources: []string{path}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
 	require.Error(t, err)
 }
 
@@ -135,7 +135,7 @@ func TestVerifyJWS_UntrustedSigner(t *testing.T) {
 	src := f.lote("se.jws", "https://signed.example.com")
 	other := newJWSFixture(t) // different CA
 
-	_, err := New(Config{Sources: []string{src}, VerifyJWS: true, TrustAnchorProvider: other.provider()})
+	_, err := New(Config{Revocation: revocationOff, Sources: []string{src}, VerifyJWS: true, TrustAnchorProvider: other.provider()})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "signature verification failed")
 }
@@ -145,11 +145,11 @@ func TestVerifyJWS_WithoutAnchorsRefuses(t *testing.T) {
 	src := f.lote("se.jws", "https://signed.example.com")
 
 	t.Run("nil provider", func(t *testing.T) {
-		_, err := New(Config{Sources: []string{src}, VerifyJWS: true})
+		_, err := New(Config{Revocation: revocationOff, Sources: []string{src}, VerifyJWS: true})
 		require.ErrorIs(t, err, ErrVerifyJWSNoAnchors)
 	})
 	t.Run("provider yields nil pool", func(t *testing.T) {
-		_, err := New(Config{Sources: []string{src}, VerifyJWS: true, TrustAnchorProvider: NilTrustAnchorProvider{}})
+		_, err := New(Config{Revocation: revocationOff, Sources: []string{src}, VerifyJWS: true, TrustAnchorProvider: NilTrustAnchorProvider{}})
 		require.ErrorIs(t, err, ErrVerifyJWSNoAnchors)
 	})
 }
@@ -158,7 +158,7 @@ func TestVerifyJWS_DefaultUnchanged(t *testing.T) {
 	// Verification off and no anchors: unsigned plain documents still load.
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "plain.json", minimalLoTE("SE", simpleEntity("https://plain.example.com")))
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 	assert.True(t, evaluates(t, reg, "https://plain.example.com"))
 }
@@ -168,7 +168,7 @@ func TestVerifyJWS_AnchorsImplyVerification(t *testing.T) {
 	// silently ignored, so an unsigned document is rejected.
 	f := newJWSFixture(t)
 	path := writeLoTE(t, f.dir, "plain.json", minimalLoTE("SE", simpleEntity("https://plain.example.com")))
-	_, err := New(Config{Sources: []string{path}, TrustAnchorProvider: f.provider()})
+	_, err := New(Config{Revocation: revocationOff, Sources: []string{path}, TrustAnchorProvider: f.provider()})
 	require.Error(t, err)
 }
 
@@ -181,7 +181,7 @@ func TestVerifyJWS_LoTL_Resolved(t *testing.T) {
 		lotlPointer(a, etsi119602.LoTETypePIDProviders, "SE"),
 		lotlPointer(nested, etsi119602.LoTLTypeEU, "EU"))
 
-	reg, err := New(Config{LoTLSources: []string{top}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{top}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
 	require.NoError(t, err)
 	assert.True(t, evaluates(t, reg, "https://a.example.com"))
 	assert.True(t, evaluates(t, reg, "https://b.example.com"), "LoTE behind a nested LoTL must load")
@@ -196,7 +196,7 @@ func TestVerifyJWS_LoTL_TamperedPointerTargetSkipped(t *testing.T) {
 		lotlPointer(good, etsi119602.LoTETypePIDProviders, "SE"),
 		lotlPointer(bad, etsi119602.LoTETypePIDProviders, "SE"))
 
-	reg, err := New(Config{LoTLSources: []string{top}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{top}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
 	require.NoError(t, err)
 	assert.True(t, evaluates(t, reg, "https://good.example.com"))
 	assert.False(t, evaluates(t, reg, "https://bad.example.com"), "unverified LoTE must contribute nothing")
@@ -207,7 +207,7 @@ func TestVerifyJWS_LoTL_UnsignedPointerTargetSkipped(t *testing.T) {
 	plain := writeLoTE(t, f.dir, "plain.json", minimalLoTE("SE", simpleEntity("https://plain.example.com")))
 	top := f.lotl("top.jws", lotlPointer(plain, etsi119602.LoTETypePIDProviders, "SE"))
 
-	reg, err := New(Config{LoTLSources: []string{top}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{top}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
 	require.NoError(t, err)
 	assert.False(t, evaluates(t, reg, "https://plain.example.com"))
 }
@@ -218,7 +218,7 @@ func TestVerifyJWS_LoTL_TamperedLoTLFails(t *testing.T) {
 	top := f.lotl("top.jws", lotlPointer(a, etsi119602.LoTETypePIDProviders, "SE"))
 	tamperFile(t, top)
 
-	_, err := New(Config{LoTLSources: []string{top}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
+	_, err := New(Config{Revocation: revocationOff, LoTLSources: []string{top}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "signature verification failed")
 }
@@ -236,7 +236,7 @@ func TestVerifyJWS_LoTL_UnsignedLoTLFails(t *testing.T) {
 	}
 	top := writeLoTL(t, f.dir, "plain-lotl.json", l)
 
-	_, err := New(Config{LoTLSources: []string{top}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
+	_, err := New(Config{Revocation: revocationOff, LoTLSources: []string{top}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
 	require.Error(t, err)
 }
 
@@ -250,7 +250,7 @@ func TestVerifyJWS_LoTL_NestedTamperedLoTLSkipped(t *testing.T) {
 		lotlPointer(good, etsi119602.LoTETypePIDProviders, "SE"),
 		lotlPointer(nested, etsi119602.LoTLTypeEU, "EU"))
 
-	reg, err := New(Config{LoTLSources: []string{top}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{top}, VerifyJWS: true, TrustAnchorProvider: f.provider()})
 	require.NoError(t, err)
 	assert.True(t, evaluates(t, reg, "https://good.example.com"))
 	assert.False(t, evaluates(t, reg, "https://b.example.com"))
