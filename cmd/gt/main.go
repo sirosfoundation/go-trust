@@ -1493,11 +1493,40 @@ func warnPolicyActions(cfg *config.Config, logger logging.Logger) {
 		}
 	}
 
-	lote := cfg.Registries.LoTE
-	if lote == nil || !lote.Enabled || len(cfg.Policies.Policies) == 0 || !cfg.Policies.FailClosedOnUnknownActionEffective() {
+	// The policy layer denies unknown actions when policies are configured
+	// (fail-closed by default) or when fail-closed is set explicitly.
+	layerDenies := cfg.Policies.FailClosedOnUnknownActionEffective() &&
+		(len(cfg.Policies.Policies) > 0 || cfg.Policies.ExplicitlyFailClosed())
+	if !layerDenies {
 		return
 	}
 	declared := cfg.Policies.DeclaredActions()
+
+	if w := cfg.Registries.Whitelist; w != nil && w.Enabled && len(cfg.Policies.Policies) == 0 {
+		// With policies, config validation refuses such mappings; with
+		// fail-closed set and no policies it does not, so warn here.
+		wc := static.WhitelistConfig{Actions: w.Actions, Issuers: w.Issuers, Verifiers: w.Verifiers}
+		if w.ConfigFile != "" {
+			if loaded, err := static.LoadWhitelistConfig(w.ConfigFile); err == nil {
+				wc = loaded
+			}
+		}
+		mapped := wc.ResolvedActions()
+		actions := make([]string, 0, len(mapped))
+		for a := range mapped {
+			actions = append(actions, a)
+		}
+		sort.Strings(actions)
+		for _, action := range actions {
+			logger.Warn("registries.whitelist maps an action no policy answers for; with fail_closed_on_unknown_action set and no policies, requests naming it are denied",
+				logging.F("action", action))
+		}
+	}
+
+	lote := cfg.Registries.LoTE
+	if lote == nil || !lote.Enabled {
+		return
+	}
 	keys := make([]string, 0, len(lote.RoleSchemeTypes))
 	for action := range lote.RoleSchemeTypes {
 		keys = append(keys, action)

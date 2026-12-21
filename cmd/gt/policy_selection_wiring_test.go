@@ -118,3 +118,30 @@ func TestWarnPolicyActions(t *testing.T) {
 		t.Errorf("warned for a config without policies: %v", w.warns)
 	}
 }
+
+// With fail_closed_on_unknown_action set and no policies, every named action
+// is denied, so mapped actions are reported (#310 review).
+func TestWarnPolicyActions_ExplicitFailClosedWithoutPolicies(t *testing.T) {
+	on := true
+	cfg := &config.Config{}
+	cfg.Policies.FailClosedOnUnknownAction = &on
+	cfg.Registries.LoTE = &config.LoTERegistryConfig{Enabled: true, RoleSchemeTypes: map[string][]string{"pid-provider": {"t"}}}
+	cfg.Registries.Whitelist = &config.WhitelistRegistryConfig{Enabled: true, Actions: map[string]string{"credential-issuer": "issuers"}}
+	w := newWarnRecorder()
+	warnPolicyActions(cfg, w)
+	if len(w.matching("role_scheme_types", "action=pid-provider")) != 1 {
+		t.Errorf("LoTE mapping not reported: %v", w.warns)
+	}
+	if len(w.matching("registries.whitelist", "action=credential-issuer")) != 1 {
+		t.Errorf("whitelist mapping not reported: %v", w.warns)
+	}
+
+	// Without the explicit setting a config with no policies has not opted
+	// into routing, and nothing is reported.
+	cfg.Policies.FailClosedOnUnknownAction = nil
+	w = newWarnRecorder()
+	warnPolicyActions(cfg, w)
+	if len(w.warns) != 0 {
+		t.Errorf("warned without opting in: %v", w.warns)
+	}
+}
