@@ -16,8 +16,15 @@
 
 - Policy selection now considers both action and credential types: requests with `credential_types` or `doc_type` are routed to policies declaring coverage for those types, with conflicts (two policies covering the same type) denied at startup (#310)
 - The `action` field in policy configuration now defaults to the policy name, maintaining backward compatibility while enabling explicit role-based configuration (#310)
-- LoTE `role_scheme_types` and whitelist `actions` mappings are now scoped per-policy rather than globally by action name, preparing for callers to send only generic roles like `credential-issuer` (#311)
+- A policy's `lote.scheme_types` and `whitelist.lists` replace LoTE `role_scheme_types` and the whitelist `actions` mapping for the requests it judges; without them, both apply by action name as before (#311)
+- New startup warnings for LoTE `role_scheme_types` and whitelist `actions` mappings no policy answers for under fail-closed, and for policy whitelist lists the whitelist does not define. Existing settings get no new startup errors (#310, #311)
 - Dependency updates: go-oidfed/lib 0.15.0→0.16.0, lestrrat-go/jwx/v4 4.7.0→4.7.2, sirosfoundation/go-cryptoutil 0.10.0→0.14.0, golang.org/x/crypto 0.60.0→0.62.0, gematik/zero-lab/go/brainpool 1.4.1→1.6.0 (#307)
+
+### Security
+
+- VICAL checks the matched entry against the doctypes that chose a typed policy when the request carries no `doc_type` (#310)
+- A policy-scoped LoTE request is not granted through the National Register fallback (#311)
+- The policy scoping context keys are server-controlled; client context cannot set them (#310, #311)
 <!-- release-notes:v0.35.0:end -->
 
 <!-- release-notes:v0.34.3:start -->
