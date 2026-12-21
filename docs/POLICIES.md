@@ -79,7 +79,8 @@ pid-provider:
   requests this policy judges, and counts as a role for `require_role`.
 - `whitelist.lists` replaces the whitelist's `actions` mapping for those
   requests. `trusted_subjects` counts only if it is named. A list the
-  whitelist does not define matches nothing; `gt` warns about it at startup.
+  whitelist does not define matches no subject; `gt` warns about it at
+  startup.
 
 Without these settings, both registries scope by action name as before.
 

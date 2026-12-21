@@ -1551,9 +1551,9 @@ func warnPolicyActions(cfg *config.Config, logger logging.Logger) {
 }
 
 // warnPolicyWhitelistLists logs policy whitelist.lists entries the whitelist
-// does not define at startup. Such a list matches nothing, so the requests
-// the policy judges are denied by the whitelist; the whitelist configuration
-// file may define it later.
+// does not define at startup. Such a list matches nothing; the policy's other
+// lists still apply, and the whitelist configuration file may define it
+// later.
 func warnPolicyWhitelistLists(cfg *config.Config, policyNames []string, logger logging.Logger) {
 	w := cfg.Registries.Whitelist
 	wc := static.WhitelistConfig{}
@@ -1575,7 +1575,7 @@ func warnPolicyWhitelistLists(cfg *config.Config, policyNames []string, logger l
 		}
 		for _, list := range p.Whitelist.Lists {
 			if !defined[list] {
-				logger.Warn("Policy names a whitelist list the whitelist does not define; requests it judges are denied by the whitelist until the list exists",
+				logger.Warn("Policy names a whitelist list the whitelist does not define; the list matches no subject until it exists",
 					logging.F("policy", name), logging.F("list", list))
 			}
 		}
