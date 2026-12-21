@@ -552,6 +552,20 @@ type PolicyConfig struct {
 	// Description provides human-readable documentation
 	Description string `yaml:"description,omitempty"`
 
+	// Action is the action.name this policy answers for. Empty means the
+	// policy's own name (its key under policies.policies), which is how every
+	// policy was matched before this setting existed.
+	Action string `yaml:"action,omitempty"`
+
+	// CredentialTypes are the credential types (SD-JWT VC vct values and mdoc
+	// doctypes) this policy covers for its action. A request naming one of
+	// them in action.parameters credential_types or doc_type is judged by
+	// this policy. Empty makes the policy the catch-all for its action. When
+	// an action has typed policies and no catch-all, a request whose types
+	// none of them covers is denied. Two policies may not cover the same type
+	// for the same action, and an action may have only one catch-all.
+	CredentialTypes []string `yaml:"credential_types,omitempty"`
+
 	// Registries limits evaluation to specific registry names.
 	// If empty, all registries are considered.
 	Registries []string `yaml:"registries,omitempty"`
@@ -1034,7 +1048,13 @@ func (c *Config) Validate() error {
 			if err := p.Constraints.validate(); err != nil {
 				return fmt.Errorf("policy %q: %w", name, err)
 			}
+			if err := registry.ValidatePolicyCredentialTypes(p.CredentialTypes); err != nil {
+				return fmt.Errorf("policy %q: %w", name, err)
+			}
 		}
+	}
+	if err := c.validatePolicySelection(); err != nil {
+		return err
 	}
 
 	if err := c.validateDefaultPolicyConstraints(); err != nil {
@@ -1044,6 +1064,65 @@ func (c *Config) Validate() error {
 		return err
 	}
 
+	return nil
+}
+
+// PolicyAction returns the action.name the policy named name answers for.
+func (p *PolicyConfig) PolicyAction(name string) string {
+	if p != nil && p.Action != "" {
+		return p.Action
+	}
+	return name
+}
+
+// DeclaredActions returns the action names the configured policies answer
+// for.
+func (p PoliciesConfig) DeclaredActions() map[string]bool {
+	out := make(map[string]bool, len(p.Policies))
+	for name, pc := range p.Policies {
+		if pc != nil {
+			out[pc.PolicyAction(name)] = true
+		}
+	}
+	return out
+}
+
+// validatePolicySelection refuses policies that would make the policy for a
+// request ambiguous: two covering the same credential type for one action,
+// or two catch-alls (no credential_types) for one action. Only the action and
+// credential_types settings can produce either, so a config that does not
+// use them is unaffected.
+func (c *Config) validatePolicySelection() error {
+	names := make([]string, 0, len(c.Policies.Policies))
+	for name, p := range c.Policies.Policies {
+		if p != nil {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	catchAll := map[string]string{}
+	byType := map[string]map[string]string{}
+	for _, name := range names {
+		p := c.Policies.Policies[name]
+		action := p.PolicyAction(name)
+		if len(p.CredentialTypes) == 0 {
+			if other, ok := catchAll[action]; ok {
+				return fmt.Errorf("policies %q and %q both answer for action %q without credential_types; "+
+					"at most one policy per action may leave credential_types empty", other, name, action)
+			}
+			catchAll[action] = name
+			continue
+		}
+		if byType[action] == nil {
+			byType[action] = map[string]string{}
+		}
+		for _, t := range p.CredentialTypes {
+			if other, ok := byType[action][t]; ok {
+				return fmt.Errorf("policies %q and %q both cover credential type %q for action %q", other, name, t, action)
+			}
+			byType[action][t] = name
+		}
+	}
 	return nil
 }
 
@@ -1117,11 +1196,10 @@ func (c *Config) validateMappedActionsHavePolicies() error {
 		return nil
 	}
 
-	hasPolicy := func(name string) bool {
-		// A null entry (credential-issuer: ~) defines no policy.
-		p, ok := c.Policies.Policies[name]
-		return ok && p != nil
-	}
+	// A null entry (credential-issuer: ~) defines no policy, and a policy
+	// answers for its action setting, or for its name without one.
+	declared := c.Policies.DeclaredActions()
+	hasPolicy := func(action string) bool { return declared[action] }
 	// Policies are looked up by the exact action name, so each explicit
 	// spelling needs a policy of its own. ResolvedActions lower-cases
 	// explicit actions; what it adds beyond them are the legacy defaults,

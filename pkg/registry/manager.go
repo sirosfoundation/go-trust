@@ -158,11 +158,16 @@ func (m *RegistryManager) evaluate(ctx context.Context, req *authzen.EvaluationR
 	// Resolve policy from action.name
 	policyCtx := m.resolvePolicyContext(req)
 
+	if resp := m.credentialTypeDenial(policyCtx, logger); resp != nil {
+		return resp, nil
+	}
+
 	if pm := m.GetPolicyManager(); pm != nil && pm.IsUnknownAction(policyCtx.ActionName) {
 		if pm.FailClosedOnUnknownAction() {
 			if pm.firstUnknownWarning(policyCtx.ActionName) {
 				logger.Warn("Evaluate: no policy defined for action; denying (fail-closed)",
-					logging.F("action", policyCtx.ActionName))
+					logging.F("action", policyCtx.ActionName),
+					logging.F("policy_actions", pm.DeclaredActions()))
 			}
 			return &authzen.EvaluationResponse{
 				Decision: false,
@@ -178,6 +183,7 @@ func (m *RegistryManager) evaluate(ctx context.Context, req *authzen.EvaluationR
 			if policyCtx.Policy != nil {
 				logger.Warn("Evaluate: no policy defined for action; using default policy",
 					logging.F("action", policyCtx.ActionName),
+					logging.F("policy_actions", pm.DeclaredActions()),
 					logging.F("default_policy", policyCtx.Policy.Name))
 			} else {
 				logger.Warn("Evaluate: no policy defined for action and no default policy; evaluating all registries WITHOUT policy constraints",
@@ -310,7 +316,9 @@ func (m *RegistryManager) dispatch(ctx context.Context, req *authzen.EvaluationR
 	return attachTrustData(resp, freshnessBefore, trustDataSnapshot(applicable)), nil
 }
 
-// resolvePolicyContext resolves the policy for the request based on action.name.
+// resolvePolicyContext resolves the policy for the request from action.name
+// and, where policies for the action declare credential types, the
+// credential types the request names.
 func (m *RegistryManager) resolvePolicyContext(req *authzen.EvaluationRequest) *PolicyContext {
 	m.mu.RLock()
 	pm := m.policyManager
@@ -326,10 +334,127 @@ func (m *RegistryManager) resolvePolicyContext(req *authzen.EvaluationRequest) *
 	}
 
 	if pm != nil {
-		policyCtx.Policy = pm.GetPolicy(actionName)
+		types, err := RequestCredentialTypes(req)
+		policyCtx.CredentialTypes = types
+		// Only an action with typed policies reads the types to choose a
+		// policy, so only there can unreadable types matter. Elsewhere they
+		// are ignored here, as they were before policies could be typed.
+		policyCtx.TypedSelection = pm.hasTypedPolicies(actionName)
+		if err != nil && policyCtx.TypedSelection {
+			policyCtx.CredentialTypesErr = err
+			return policyCtx
+		}
+		policyCtx.Policy, policyCtx.Resolution = pm.ResolvePolicy(actionName, types)
+		if p := policyCtx.Policy; p != nil && policyCtx.TypedSelection && len(p.CredentialTypes) > 0 {
+			covered := make(map[string]bool, len(p.CredentialTypes))
+			for _, t := range p.CredentialTypes {
+				covered[t] = true
+			}
+			for _, t := range types {
+				if covered[t] {
+					policyCtx.SelectedTypes = append(policyCtx.SelectedTypes, t)
+				}
+			}
+		}
 	}
 
 	return policyCtx
+}
+
+// credentialTypeDenial returns the denial for a request whose credential
+// types decide that no policy applies, or nil.
+func (m *RegistryManager) credentialTypeDenial(policyCtx *PolicyContext, logger logging.Logger) *authzen.EvaluationResponse {
+	var msg string
+	switch {
+	case policyCtx.CredentialTypesErr != nil:
+		msg = "credential_types could not be read: " + policyCtx.CredentialTypesErr.Error()
+	case policyCtx.Resolution == PolicyNoneForCredentialTypes:
+		msg = "no policy defined for these credential types"
+	case policyCtx.Resolution == PolicyCredentialTypesConflict:
+		msg = "credential types are covered by more than one policy"
+	default:
+		return nil
+	}
+	logger.Debug("Evaluate: denied by policy selection",
+		logging.F("action", policyCtx.ActionName),
+		logging.F("credential_types", policyCtx.CredentialTypes),
+		logging.F("reason", msg))
+	reason := map[string]interface{}{
+		"error":  msg,
+		"action": policyCtx.ActionName,
+	}
+	if len(policyCtx.CredentialTypes) > 0 {
+		reason["credential_types"] = policyCtx.CredentialTypes
+	}
+	return &authzen.EvaluationResponse{
+		Decision: false,
+		Context:  &authzen.EvaluationResponseContext{Reason: reason},
+	}
+}
+
+// maxRequestCredentialTypes bounds the credential types read from one
+// request; they are client-supplied.
+const maxRequestCredentialTypes = 64
+
+// RequestCredentialTypes returns the credential types a request names: the
+// credential_types and doc_type members of action.parameters and of the
+// request context, de-duplicated in order. credential_types may be a string
+// or a list of strings; doc_type must be a string, which is the only form the
+// registries that read it check. Any other form, or more than
+// maxRequestCredentialTypes types, is an error.
+func RequestCredentialTypes(req *authzen.EvaluationRequest) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	add := func(where string, v interface{}) error {
+		var vals []string
+		if _, isString := v.(string); v != nil && !isString && strings.HasSuffix(where, ".doc_type") {
+			return fmt.Errorf("%s must be a string", where)
+		}
+		switch t := v.(type) {
+		case nil:
+			return nil
+		case string:
+			vals = []string{t}
+		case []string:
+			vals = t
+		case []interface{}:
+			for _, e := range t {
+				s, ok := e.(string)
+				if !ok {
+					return fmt.Errorf("%s has a non-string entry", where)
+				}
+				vals = append(vals, s)
+			}
+		default:
+			return fmt.Errorf("%s must be a string or a list of strings", where)
+		}
+		for _, s := range vals {
+			if s == "" || seen[s] {
+				continue
+			}
+			if len(out) == maxRequestCredentialTypes {
+				return fmt.Errorf("more than %d credential types", maxRequestCredentialTypes)
+			}
+			seen[s] = true
+			out = append(out, s)
+		}
+		return nil
+	}
+	sources := []struct {
+		name string
+		m    map[string]interface{}
+	}{{"action.parameters", nil}, {"context", req.Context}}
+	if req.Action != nil {
+		sources[0].m = req.Action.Parameters
+	}
+	for _, src := range sources {
+		for _, key := range []string{"credential_types", "doc_type"} {
+			if err := add(src.name+"."+key, src.m[key]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
 }
 
 // applyPolicyToRequest populates request.Context, the server-controlled channel
@@ -356,8 +481,25 @@ func (m *RegistryManager) applyPolicyToRequest(req *authzen.EvaluationRequest, p
 		}
 	}
 
+	// Where the credential types chose the policy, registries judge the same
+	// types: the normalized list, including doc_type and types from either
+	// source. Otherwise a policy selected by doc_type would skip what the
+	// registries derive from credential_types, such as OIDFed
+	// credential_type_trust_marks. Policy settings below still override it.
+	if policyCtx.TypedSelection {
+		if len(policyCtx.CredentialTypes) > 0 {
+			req.Context["credential_types"] = policyCtx.CredentialTypes
+		} else {
+			delete(req.Context, "credential_types")
+		}
+	}
+
 	if policyCtx.Policy == nil {
 		return
+	}
+
+	if len(policyCtx.SelectedTypes) > 0 {
+		req.Context[SelectedCredentialTypesContextKey] = policyCtx.SelectedTypes
 	}
 
 	// Verifier identifiers the policy enables. Registries read it through

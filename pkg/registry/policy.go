@@ -4,6 +4,7 @@ package registry
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -20,8 +21,21 @@ const maxWarnedUnknownActions = 256
 // Policies allow server-side configuration of trust requirements without
 // clients needing to know about underlying trust infrastructure.
 type Policy struct {
-	// Name is the policy identifier, matched against action.name
+	// Name is the policy identifier. It is also the action.name the policy
+	// answers for, unless Action says otherwise.
 	Name string `json:"name" yaml:"name"`
+
+	// Action is the action.name this policy answers for. Empty means Name, so
+	// a policy keyed by its action needs no Action.
+	Action string `json:"action,omitempty" yaml:"action,omitempty"`
+
+	// CredentialTypes are the credential types (SD-JWT VC vct values and mdoc
+	// doctypes alike) this policy covers for its action. A request naming one
+	// of them in credential_types (a string or a list) or doc_type (a string)
+	// is judged by this policy.
+	// Empty makes the policy the catch-all for its action: it judges requests
+	// that name no credential type, or none that a typed policy covers.
+	CredentialTypes []string `json:"credential_types,omitempty" yaml:"credential_types,omitempty"`
 
 	// Description provides human-readable documentation
 	Description string `json:"description,omitempty" yaml:"description,omitempty"`
@@ -326,9 +340,65 @@ type FIDOMDS3PolicyConstraints struct {
 	BlockedAAGUIDs []string `json:"blocked_aaguids,omitempty" yaml:"blocked_aaguids,omitempty"`
 }
 
-// PolicyManager manages trust policies and routes requests based on action.name.
+// ActionName returns the action.name the policy answers for.
+func (p *Policy) ActionName() string {
+	if p.Action != "" {
+		return p.Action
+	}
+	return p.Name
+}
+
+// actionPolicies are the policies that answer for one action.
+type actionPolicies struct {
+	// catchAll is the policy that declares no credential types, if any.
+	catchAll *Policy
+	// byType maps each declared credential type to the policy declaring it.
+	byType map[string]*Policy
+}
+
+// PolicyResolution says how a request's policy was found, or why none was.
+type PolicyResolution int
+
+const (
+	// PolicyMatched: a policy answers for the action (and, when the request
+	// names credential types, covers them), or the action is empty and the
+	// default policy applies.
+	PolicyMatched PolicyResolution = iota
+	// PolicyActionUnknown: no policy answers for the action. Policy is the
+	// default policy; fail_closed_on_unknown_action decides whether it is used.
+	PolicyActionUnknown
+	// PolicyNoneForCredentialTypes: policies answer for the action, but none
+	// covers the request's credential types and none is a catch-all. The
+	// request is denied: judging it by another type's policy would apply
+	// anchors chosen for other credentials.
+	PolicyNoneForCredentialTypes
+	// PolicyCredentialTypesConflict: the request's credential types are
+	// covered by more than one policy for the action. The request is denied.
+	PolicyCredentialTypesConflict
+)
+
+// SelectedCredentialTypesContextKey carries PolicyContext.SelectedTypes to
+// registries, which may require the presented key to be authorised for one
+// of them (VICAL does, when the request names no doc_type). Server-controlled:
+// sanitizeRequestContext removes it from client input.
+const SelectedCredentialTypesContextKey = "_selected_credential_types"
+
+// PolicyStrings returns the []string a policy stored in req.Context under
+// key, or nil.
+func PolicyStrings(req *authzen.EvaluationRequest, key string) []string {
+	if req == nil || req.Context == nil {
+		return nil
+	}
+	v, _ := req.Context[key].([]string)
+	return v
+}
+
+// PolicyManager manages trust policies and routes requests based on
+// action.name and the request's credential types.
 type PolicyManager struct {
 	policies       map[string]*Policy
+	policyActions  map[string]string          // policy name -> action indexed for it
+	actions        map[string]*actionPolicies // action name -> its policies
 	defaultPolicy  *Policy
 	registryFilter map[string][]string // policy name -> allowed registry names
 
@@ -354,13 +424,13 @@ func (pm *PolicyManager) FailClosedOnUnknownAction() bool {
 	return pm.failClosedOnUnknownAction
 }
 
-// IsUnknownAction reports whether actionName is non-empty and has no
-// registered policy of its own, i.e. GetPolicy would fall back to the default.
+// IsUnknownAction reports whether actionName is non-empty and no registered
+// policy answers for it.
 func (pm *PolicyManager) IsUnknownAction(actionName string) bool {
 	if actionName == "" {
 		return false
 	}
-	_, ok := pm.policies[actionName]
+	_, ok := pm.actions[actionName]
 	return !ok
 }
 
@@ -386,6 +456,8 @@ func (pm *PolicyManager) firstUnknownWarning(actionName string) bool {
 func NewPolicyManager() *PolicyManager {
 	return &PolicyManager{
 		policies:       make(map[string]*Policy),
+		policyActions:  make(map[string]string),
+		actions:        make(map[string]*actionPolicies),
 		registryFilter: make(map[string][]string),
 		// Fail closed by default: an action with no policy is a configuration
 		// error, and judging it by the default policy applies constraints the
@@ -395,19 +467,156 @@ func NewPolicyManager() *PolicyManager {
 	}
 }
 
-// RegisterPolicy adds a policy to the manager. A policy whose constraints fail
-// validation (an unknown return_verifier_ids type) is not registered and the
-// error is returned, so that a mis-typed policy is rejected at installation
-// rather than silently returning nothing.
+// RegisterPolicy adds a policy to the manager, replacing one of the same name.
+// A policy is not registered, and the error is returned, when its constraints
+// fail validation (an unknown return_verifier_ids type), when it lists an
+// empty or repeated credential type, or when it would make the policy for a
+// request ambiguous: a credential type another policy already covers for the
+// same action, or a second catch-all for an action.
 func (pm *PolicyManager) RegisterPolicy(policy *Policy) error {
 	if err := policy.Constraints.Validate(); err != nil {
 		return fmt.Errorf("policy %q: %w", policy.Name, err)
 	}
+	if err := ValidatePolicyCredentialTypes(policy.CredentialTypes); err != nil {
+		return fmt.Errorf("policy %q: %w", policy.Name, err)
+	}
+	action := policy.ActionName()
+	types := append([]string(nil), policy.CredentialTypes...)
+	if ap := pm.actions[action]; ap != nil {
+		if len(policy.CredentialTypes) == 0 {
+			if ap.catchAll != nil && ap.catchAll.Name != policy.Name {
+				return fmt.Errorf("policies %q and %q both answer for action %q without credential_types; "+
+					"at most one policy per action may leave credential_types empty", ap.catchAll.Name, policy.Name, action)
+			}
+		}
+		for _, t := range policy.CredentialTypes {
+			if other := ap.byType[t]; other != nil && other.Name != policy.Name {
+				return fmt.Errorf("policies %q and %q both cover credential type %q for action %q",
+					other.Name, policy.Name, t, action)
+			}
+		}
+	}
+
+	pm.unindex(policy.Name)
 	pm.policies[policy.Name] = policy
 	if len(policy.Registries) > 0 {
 		pm.registryFilter[policy.Name] = policy.Registries
 	}
+	pm.policyActions[policy.Name] = action
+	ap := pm.actions[action]
+	if ap == nil {
+		ap = &actionPolicies{byType: make(map[string]*Policy)}
+		pm.actions[action] = ap
+	}
+	if len(types) == 0 {
+		ap.catchAll = policy
+	}
+	for _, t := range types {
+		ap.byType[t] = policy
+	}
 	return nil
+}
+
+// unindex removes the policy registered under name, if any. It uses the
+// action recorded at registration: the Policy may have been changed since.
+func (pm *PolicyManager) unindex(name string) {
+	old, ok := pm.policies[name]
+	if !ok {
+		return
+	}
+	action := pm.policyActions[name]
+	delete(pm.policies, name)
+	delete(pm.policyActions, name)
+	delete(pm.registryFilter, name)
+	ap := pm.actions[action]
+	if ap == nil {
+		return
+	}
+	if ap.catchAll == old {
+		ap.catchAll = nil
+	}
+	for t, p := range ap.byType {
+		if p == old {
+			delete(ap.byType, t)
+		}
+	}
+	if ap.catchAll == nil && len(ap.byType) == 0 {
+		delete(pm.actions, action)
+	}
+}
+
+// hasTypedPolicies reports whether any policy for action declares
+// credential types.
+func (pm *PolicyManager) hasTypedPolicies(action string) bool {
+	ap := pm.actions[action]
+	return ap != nil && len(ap.byType) > 0
+}
+
+// DeclaredActions returns the action names policies answer for, sorted.
+func (pm *PolicyManager) DeclaredActions() []string {
+	out := make([]string, 0, len(pm.actions))
+	for a := range pm.actions {
+		out = append(out, a)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ValidatePolicyCredentialTypes rejects an empty or repeated credential type
+// in a policy's credential_types.
+func ValidatePolicyCredentialTypes(types []string) error {
+	seen := make(map[string]bool, len(types))
+	for _, t := range types {
+		if strings.TrimSpace(t) == "" {
+			return fmt.Errorf("credential_types has an empty entry")
+		}
+		if seen[t] {
+			return fmt.Errorf("credential_types lists %q twice", t)
+		}
+		seen[t] = true
+	}
+	return nil
+}
+
+// ResolvePolicy returns the policy that judges a request naming action and
+// credentialTypes, and how it was found:
+//
+//   - An empty action gets the default policy.
+//   - Among the policies answering for the action, the one covering one of
+//     the request's credential types is chosen. If the types are covered by
+//     more than one policy, the result is PolicyCredentialTypesConflict.
+//   - Otherwise the action's catch-all (the policy without credential_types)
+//     applies, also to a request that names no credential type: such a
+//     request never falls into a type-scoped policy.
+//   - With no catch-all, the result is PolicyNoneForCredentialTypes.
+//   - An action no policy answers for gives PolicyActionUnknown with the
+//     default policy.
+func (pm *PolicyManager) ResolvePolicy(action string, credentialTypes []string) (*Policy, PolicyResolution) {
+	if action == "" {
+		return pm.defaultPolicy, PolicyMatched
+	}
+	ap, ok := pm.actions[action]
+	if !ok {
+		return pm.defaultPolicy, PolicyActionUnknown
+	}
+	var matched *Policy
+	for _, t := range credentialTypes {
+		p := ap.byType[t]
+		if p == nil {
+			continue
+		}
+		if matched != nil && matched != p {
+			return nil, PolicyCredentialTypesConflict
+		}
+		matched = p
+	}
+	if matched != nil {
+		return matched, PolicyMatched
+	}
+	if ap.catchAll != nil {
+		return ap.catchAll, PolicyMatched
+	}
+	return nil, PolicyNoneForCredentialTypes
 }
 
 // SetDefaultPolicy sets the policy used when action.name is not specified. It
@@ -421,9 +630,11 @@ func (pm *PolicyManager) SetDefaultPolicy(policy *Policy) error {
 	return nil
 }
 
-// GetPolicy returns the policy for the given action name.
-// Returns the default policy if no specific policy matches.
-// Returns nil if no policy matches and no default is set.
+// GetPolicy returns the policy registered under name, which for a policy
+// without an Action is also its action name. Returns the default policy if no
+// policy has that name, and nil if there is no default either. Requests are
+// routed with ResolvePolicy, which also takes Action and CredentialTypes into
+// account.
 func (pm *PolicyManager) GetPolicy(actionName string) *Policy {
 	if actionName == "" {
 		return pm.defaultPolicy
@@ -443,10 +654,10 @@ func (pm *PolicyManager) ListPolicies() []string {
 	return names
 }
 
-// GetAllowedRegistries returns the registry names allowed for a policy.
-// Returns nil if all registries are allowed.
-func (pm *PolicyManager) GetAllowedRegistries(actionName string) []string {
-	return pm.registryFilter[actionName]
+// GetAllowedRegistries returns the registry names allowed for the policy
+// registered under name. Returns nil if all registries are allowed.
+func (pm *PolicyManager) GetAllowedRegistries(name string) []string {
+	return pm.registryFilter[name]
 }
 
 // PolicyContext holds resolved policy information for a request.
@@ -457,6 +668,25 @@ type PolicyContext struct {
 
 	// ActionName is the original action.name from the request
 	ActionName string
+
+	// CredentialTypes are the credential types the request names in
+	// action.parameters or context credential_types and doc_type.
+	CredentialTypes []string
+
+	// Resolution says how Policy was found, or why there is none.
+	Resolution PolicyResolution
+
+	// TypedSelection is set when the action has policies that declare
+	// credential types, so CredentialTypes took part in choosing Policy.
+	TypedSelection bool
+
+	// SelectedTypes are the request's credential types that Policy covers:
+	// the types that chose it. Empty when the catch-all applies.
+	SelectedTypes []string
+
+	// CredentialTypesErr is set when the request's credential_types could not
+	// be read; the request is denied.
+	CredentialTypesErr error
 }
 
 // HasOIDFedConstraints returns true if the policy has OIDF-specific constraints.
