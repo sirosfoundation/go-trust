@@ -182,4 +182,13 @@ func TestWarnPolicyWhitelistLists(t *testing.T) {
 	if got := w.matching("whitelist list", "list=pid-issuers"); len(got) != 0 {
 		t.Errorf("a defined list was reported: %v", got)
 	}
+
+	// A whitelist installed from command-line flags is not in the config:
+	// its lists cannot be checked here, so nothing is reported (#311 review).
+	cfg.Registries.Whitelist = nil
+	w = newWarnRecorder()
+	warnPolicyActions(cfg, w)
+	if got := w.matching("whitelist list"); len(got) != 0 {
+		t.Errorf("lists reported without a configured whitelist: %v", got)
+	}
 }

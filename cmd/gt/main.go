@@ -1553,19 +1553,20 @@ func warnPolicyActions(cfg *config.Config, logger logging.Logger) {
 // warnPolicyWhitelistLists logs policy whitelist.lists entries the whitelist
 // does not define at startup. Such a list matches nothing; the policy's other
 // lists still apply, and the whitelist configuration file may define it
-// later.
+// later. Only a whitelist configured in the config file is checked: one
+// installed from command-line flags is not visible here.
 func warnPolicyWhitelistLists(cfg *config.Config, policyNames []string, logger logging.Logger) {
 	w := cfg.Registries.Whitelist
-	wc := static.WhitelistConfig{}
-	if w != nil && w.Enabled {
-		wc = static.WhitelistConfig{Lists: w.Lists, Issuers: w.Issuers, Verifiers: w.Verifiers, TrustedSubjects: w.TrustedSubjects}
-		if w.ConfigFile != "" {
-			loaded, err := static.LoadWhitelistConfig(w.ConfigFile)
-			if err != nil {
-				return // reported where the whitelist is configured
-			}
-			wc = loaded
+	if w == nil || !w.Enabled {
+		return
+	}
+	wc := static.WhitelistConfig{Lists: w.Lists, Issuers: w.Issuers, Verifiers: w.Verifiers, TrustedSubjects: w.TrustedSubjects}
+	if w.ConfigFile != "" {
+		loaded, err := static.LoadWhitelistConfig(w.ConfigFile)
+		if err != nil {
+			return // reported where the whitelist is configured
 		}
+		wc = loaded
 	}
 	defined := wc.ListNames()
 	for _, name := range policyNames {
