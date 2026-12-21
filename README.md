@@ -150,6 +150,7 @@ When `credential_types` is provided, it enables:
 - **Audit logging**: The requested credential types are included in the `requested_credential_types` field of the response reason for all supporting registries (ETSI TSL, LoTE, OpenID Federation, whitelist)
 - **Policy-based validation**: For OpenID Federation, credential types can be mapped to required trust marks via `credential_type_trust_marks` (see [Credential Type to Trust Mark Mapping](#credential-type-to-trust-mark-mapping-openid-federation))
 - **Server-side filtering**: For ETSI TSL, `credential_types` can be set in the policy constraints for server-configured audit (see [Credential Types in ETSI TSL](#credential-types-in-etsi-tsl))
+- **Policy selection**: A policy can declare the `credential_types` it covers for its action, and the request's types (and `doc_type`) then choose it (see [docs/POLICIES.md](docs/POLICIES.md))
 
 ### AuthZEN Evaluation Response
 

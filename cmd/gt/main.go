@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -1319,9 +1320,11 @@ func configurePoliciesFromConfig(cfg *config.Config, registryMgr *registry.Regis
 
 	for name, policyCfg := range cfg.Policies.Policies {
 		policy := &registry.Policy{
-			Name:        name,
-			Description: policyCfg.Description,
-			Registries:  policyCfg.Registries,
+			Name:            name,
+			Action:          policyCfg.Action,
+			CredentialTypes: policyCfg.CredentialTypes,
+			Description:     policyCfg.Description,
+			Registries:      policyCfg.Registries,
 		}
 
 		// Convert constraints
@@ -1422,6 +1425,7 @@ func configurePoliciesFromConfig(cfg *config.Config, registryMgr *registry.Regis
 	}
 
 	policyMgr.SetFailClosedOnUnknownAction(cfg.Policies.FailClosedOnUnknownActionEffective())
+	warnPolicyActions(cfg, logger)
 
 	// Set default policy if specified
 	if cfg.Policies.DefaultPolicy != "" {
@@ -1452,6 +1456,70 @@ func configurePoliciesFromConfig(cfg *config.Config, registryMgr *registry.Regis
 			logging.F("count", policyCount),
 			logging.F("policies", policyMgr.ListPolicies()))
 	}
+}
+
+// roleSpecificActions are action names callers are moving away from: a
+// caller now sends credential-issuer or credential-verifier and names the
+// credential in action.parameters credential_types, and a policy selects it
+// with action and credential_types.
+var roleSpecificActions = map[string]string{
+	"pid-provider":  "credential-issuer",
+	"mdl-issuer":    "credential-issuer",
+	"mdoc-issuer":   "credential-issuer",
+	"mdoc-verifier": "credential-verifier",
+}
+
+// warnPolicyActions logs action names in the configuration that callers may
+// not send, so that a policy or mapping no request reaches is visible at
+// startup. It only warns: such a configuration keeps working as before for
+// callers that do send these names.
+func warnPolicyActions(cfg *config.Config, logger logging.Logger) {
+	names := make([]string, 0, len(cfg.Policies.Policies))
+	for name := range cfg.Policies.Policies {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		p := cfg.Policies.Policies[name]
+		if p == nil {
+			continue
+		}
+		action := p.PolicyAction(name)
+		if instead, ok := roleSpecificActions[action]; ok {
+			logger.Warn("Policy answers for a role-specific action name; callers that send "+instead+
+				" with credential_types do not reach it. To cover them, set action: "+instead+
+				" and credential_types on the policy",
+				logging.F("policy", name), logging.F("action", action))
+		}
+	}
+
+	lote := cfg.Registries.LoTE
+	if lote == nil || !lote.Enabled || len(cfg.Policies.Policies) == 0 || !cfg.Policies.FailClosedOnUnknownActionEffective() {
+		return
+	}
+	declared := cfg.Policies.DeclaredActions()
+	keys := make([]string, 0, len(lote.RoleSchemeTypes))
+	for action := range lote.RoleSchemeTypes {
+		keys = append(keys, action)
+	}
+	sort.Strings(keys)
+	for _, action := range keys {
+		if !declared[action] {
+			logger.Warn("registries.lote.role_scheme_types maps an action no policy answers for; "+
+				"requests naming it are denied before the registry sees them, so the mapping has no effect",
+				logging.F("action", action), logging.F("policy_actions", sortedKeys(declared)))
+		}
+	}
+}
+
+// sortedKeys returns the keys of m, sorted.
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // splitCSV splits a comma-separated string and trims whitespace
