@@ -96,14 +96,14 @@
 // claim. This package says where to look - CRLDistributionPoints,
 // OCSPResponders, RPEntitlements.StatusReference - and decides what an
 // answer means, through RevocationMode.Evaluate. It does not fetch: the
-// caller supplies a StatusListChecker or CertRevocationChecker, the same
-// way key resolvers are injected elsewhere here.
+// checkers that do are in package registry.
 //
 // The distinction that matters in that decision is between "revoked" and
 // "could not determine". An unreachable list is not evidence that a
 // certificate is valid, and collapsing the two is how a fetch failure
-// quietly becomes a pass - so RevocationUndetermined is its own state, and
-// RevocationWarn reports it while still proceeding.
+// quietly becomes a pass - so RevocationUndetermined is its own state.
+// RevocationFail refuses it; RevocationWarn reports it while still
+// proceeding.
 //
 // # References
 //

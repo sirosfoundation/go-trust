@@ -24,7 +24,7 @@ func ricalRegistry(t *testing.T, infos func(readerCA []byte) []RICALCertificateI
 	}
 	mock := newMockRicalServer(t, buildSignedRical(t, rical, signerCert, signerKey))
 	t.Cleanup(mock.Close)
-	reg, err := New(&Config{Name: "geneva-rical", RicalProviderURL: mock.URL(), RicalRootCertificatePEM: certPEM(ricalRoot), AllowHTTP: true, AllowPrivateIPs: true})
+	reg, err := New(&Config{Revocation: revocationOff, Name: "geneva-rical", RicalProviderURL: mock.URL(), RicalRootCertificatePEM: certPEM(ricalRoot), AllowHTTP: true, AllowPrivateIPs: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestTrustAnchors_RICALOnPositiveEvaluation(t *testing.T) {
 	}
 	mock := newMockRicalServer(t, buildSignedRical(t, rical, signerCert, signerKey))
 	defer mock.Close()
-	reg, err := New(&Config{RicalProviderURL: mock.URL(), RicalRootCertificatePEM: certPEM(ricalRoot), AllowHTTP: true, AllowPrivateIPs: true})
+	reg, err := New(&Config{Revocation: revocationOff, RicalProviderURL: mock.URL(), RicalRootCertificatePEM: certPEM(ricalRoot), AllowHTTP: true, AllowPrivateIPs: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestTrustAnchors_RICALExpiredOffersNothing(t *testing.T) {
 	}
 	mock := newMockRicalServer(t, buildSignedRical(t, rical, signerCert, signerKey))
 	defer mock.Close()
-	reg, err := New(&Config{Name: "geneva-rical", RicalProviderURL: mock.URL(), RicalRootCertificatePEM: certPEM(ricalRoot), AllowHTTP: true, AllowPrivateIPs: true})
+	reg, err := New(&Config{Revocation: revocationOff, Name: "geneva-rical", RicalProviderURL: mock.URL(), RicalRootCertificatePEM: certPEM(ricalRoot), AllowHTTP: true, AllowPrivateIPs: true})
 	if err != nil {
 		t.Fatal(err)
 	}

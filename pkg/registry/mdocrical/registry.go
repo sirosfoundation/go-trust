@@ -93,6 +93,11 @@ type Config struct {
 	// present TrustConstraint as satisfied. It is not compliant with F.3.2.6
 	// and exists only for deployments that depend on it.
 	IgnoreTrustConstraints bool
+
+	// Revocation is how the certificates on a validated path are checked for
+	// revocation. The zero value checks in fail mode: a revoked certificate,
+	// or one whose status cannot be determined, is denied.
+	Revocation registry.RevocationSettings
 }
 
 // TrustConstraint mirrors the RICAL structure's TrustConstraint (F.3.2.3).
@@ -218,7 +223,7 @@ func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest)
 		return r.denyWithReason(fmt.Sprintf("failed to get RICAL: %v", err)), nil
 	}
 
-	matchedInfo, matchIdx, intermediates, err := resolveCertificateInfo(chain, rical.CertificateInfos, r.config.CryptoExt)
+	matchedInfo, matchIdx, intermediates, paths, err := resolveCertificateInfo(chain, rical.CertificateInfos, r.config.CryptoExt)
 	if err != nil {
 		return r.denyWithReason(fmt.Sprintf("certificate path validation failed: %v", err)), nil
 	}
@@ -249,7 +254,7 @@ func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest)
 			registry.AddTrustAnchorSet(resp, req, set)
 		}
 	}
-	return resp, nil
+	return registry.ApplyRevocation(resp, r.config.Name, registry.CheckPathRevocation(ctx, r.config.Revocation, paths)), nil
 }
 
 // SupportedResourceTypes returns the resource types this registry handles.
@@ -534,10 +539,10 @@ func validateChainAgainstAnchors(chain []*x509.Certificate, infos []RICALCertifi
 // TrustConstraints tighter than the anchor's own), but when none exists,
 // fall back to whichever RICAL trust-anchor entry the chain actually
 // validated against.
-func resolveCertificateInfo(chain []*x509.Certificate, infos []RICALCertificateInfo, ext *gocryptoutil.Extensions) (*RICALCertificateInfo, int, int, error) {
+func resolveCertificateInfo(chain []*x509.Certificate, infos []RICALCertificateInfo, ext *gocryptoutil.Extensions) (*RICALCertificateInfo, int, int, [][]*x509.Certificate, error) {
 	verifiedChains, err := validateChainAgainstAnchors(chain, infos, ext)
 	if err != nil {
-		return nil, -1, 0, err
+		return nil, -1, 0, nil, err
 	}
 
 	// Walk each verified path bottom-up (leaf first) so the entry nearest the
@@ -553,7 +558,9 @@ func resolveCertificateInfo(chain []*x509.Certificate, infos []RICALCertificateI
 		for k, c := range verifiedChain {
 			for i, infoCert := range parsed {
 				if infoCert != nil && c.Equal(infoCert) {
-					return &infos[i], i, intermediatesBelow(k), nil
+					// Revocation is checked on this path only: the one whose
+					// entry governs the trust constraints.
+					return &infos[i], i, intermediatesBelow(k), [][]*x509.Certificate{verifiedChain}, nil
 				}
 			}
 		}
@@ -561,7 +568,7 @@ func resolveCertificateInfo(chain []*x509.Certificate, infos []RICALCertificateI
 	// Should be unreachable: validateChainAgainstAnchors only builds its
 	// root pool from parseable RICAL entries, so a successful Verify's
 	// root must be one of them.
-	return nil, -1, 0, fmt.Errorf("chain validated but its root isn't a RICAL entry")
+	return nil, -1, 0, nil, fmt.Errorf("chain validated but its root isn't a RICAL entry")
 }
 
 // extractX5ChainFromProtectedHeader reads the signer chain from a decoded

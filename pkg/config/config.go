@@ -345,6 +345,12 @@ type MDOCIACARegistryConfig struct {
 	IssuerAllowlist []string `yaml:"issuer_allowlist,omitempty"`
 	CacheTTL        string   `yaml:"cache_ttl,omitempty"`
 	HTTPTimeout     string   `yaml:"http_timeout,omitempty"`
+	// RevocationMode is how the certificates on a validated path are
+	// checked for revocation, through their CRL distribution points and
+	// OCSP responders: "warn" (the default, also when absent) allows a
+	// revoked certificate and one whose status cannot be determined and
+	// reports them, "fail" denies both, "off" does not check.
+	RevocationMode string `yaml:"revocation_mode,omitempty"`
 }
 
 // EMRTDRegistryConfig contains eMRTD registry configuration. The registry
@@ -381,6 +387,12 @@ type MDOCRICALRegistryConfig struct {
 	// satisfied (the behaviour before they were enforced). Not compliant with
 	// ISO/IEC 18013-5 F.3.2.6; off by default.
 	IgnoreTrustConstraints bool `yaml:"ignore_trust_constraints,omitempty"`
+	// RevocationMode is how the certificates on a validated path are
+	// checked for revocation, through their CRL distribution points and
+	// OCSP responders: "warn" (the default, also when absent) allows a
+	// revoked certificate and one whose status cannot be determined and
+	// reports them, "fail" denies both, "off" does not check.
+	RevocationMode string `yaml:"revocation_mode,omitempty"`
 }
 
 // VICALRegistryConfig contains VICAL (Verified Issuer Certificate Authority
@@ -395,6 +407,12 @@ type VICALRegistryConfig struct {
 	VicalRootCertificatePEM string `yaml:"vical_root_certificate_pem,omitempty"`
 	CacheTTL                string `yaml:"cache_ttl,omitempty"`
 	HTTPTimeout             string `yaml:"http_timeout,omitempty"`
+	// RevocationMode is how the certificates on a validated path are
+	// checked for revocation, through their CRL distribution points and
+	// OCSP responders: "warn" (the default, also when absent) allows a
+	// revoked certificate and one whose status cannot be determined and
+	// reports them, "fail" denies both, "off" does not check.
+	RevocationMode string `yaml:"revocation_mode,omitempty"`
 }
 
 // FIDOMDS3RegistryConfig contains FIDO Alliance Metadata Service v3
@@ -942,6 +960,24 @@ func (c *Config) Validate() error {
 		}
 		if err := validateWRPRCStatusUndetermined(l.WRPRCStatusUndetermined); err != nil {
 			return fmt.Errorf("LoTE registry: %w", err)
+		}
+	}
+
+	// Validate revocation modes; an unknown value stops startup instead of
+	// running with a weaker check than the operator meant.
+	if r := c.Registries.MDOCIACA; r != nil && r.Enabled {
+		if _, err := registry.ParseRevocationMode(r.RevocationMode); err != nil {
+			return fmt.Errorf("mdociaca registry: %w", err)
+		}
+	}
+	if r := c.Registries.MDOCRICAL; r != nil && r.Enabled {
+		if _, err := registry.ParseRevocationMode(r.RevocationMode); err != nil {
+			return fmt.Errorf("mdocrical registry: %w", err)
+		}
+	}
+	if r := c.Registries.VICAL; r != nil && r.Enabled {
+		if _, err := registry.ParseRevocationMode(r.RevocationMode); err != nil {
+			return fmt.Errorf("vical registry: %w", err)
 		}
 	}
 
