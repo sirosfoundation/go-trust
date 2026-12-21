@@ -4,6 +4,21 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.34.3:start -->
+## [v0.34.3] - 2026-12-21
+
+### Added
+- X.509 certificate revocation checking across all registries (`mdociaca`, `vical`, `mdocrical`, `etsi`, `lote`, `whitelist`, `systemcertpool`). Each certificate on a validated path (except the trust anchor) is now checked against CRL distribution points and OCSP responders. (#304, #305)
+- New `revocation_mode` configuration setting with three modes: `warn` (default, reports revocation status in `reason.revocation` without changing decisions), `fail` (denies revoked or unverifiable certificates), and `off` (skips checks). Invalid values prevent startup. (#304, #305)
+- CRL and OCSP response caching until `nextUpdate`, with a maximum one-hour cache lifetime. All fetches use the SSRF-safe client. (#304)
+- Documentation in `docs/REVOCATION.md` detailing revocation checking behavior, CRL and OCSP validation rules, and response handling. (#304)
+
+### Changed
+- `lote` registry now checks revocation on both validation paths: entity-anchored chains and CA-anchored paths for unlisted subjects. (#305)
+- `whitelist` registry checks revocation only for chains validated to system or additional trusted roots; certificates pinned by `x509_hash` (which are trust anchors) are not checked. (#305)
+- Shared revocation checker across all registries ensures each CRL is fetched only once. (#305)
+<!-- release-notes:v0.34.3:end -->
+
 <!-- release-notes:v0.34.2:start -->
 ## [v0.34.2] - 2026-12-16
 
