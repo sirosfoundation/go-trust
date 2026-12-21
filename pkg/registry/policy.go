@@ -30,8 +30,9 @@ type Policy struct {
 	Action string `json:"action,omitempty" yaml:"action,omitempty"`
 
 	// CredentialTypes are the credential types (SD-JWT VC vct values and mdoc
-	// doctypes alike) this policy covers for its action. A request whose
-	// credential_types parameter names one of them is judged by this policy.
+	// doctypes alike) this policy covers for its action. A request naming one
+	// of them in credential_types (a string or a list) or doc_type (a string)
+	// is judged by this policy.
 	// Empty makes the policy the catch-all for its action: it judges requests
 	// that name no credential type, or none that a typed policy covers.
 	CredentialTypes []string `json:"credential_types,omitempty" yaml:"credential_types,omitempty"`
@@ -669,7 +670,7 @@ type PolicyContext struct {
 	ActionName string
 
 	// CredentialTypes are the credential types the request names in
-	// action.parameters (or context) credential_types.
+	// action.parameters or context credential_types and doc_type.
 	CredentialTypes []string
 
 	// Resolution says how Policy was found, or why there is none.

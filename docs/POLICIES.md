@@ -27,8 +27,9 @@ policies:
 ```
 
 The credential types of a request are the values of `credential_types` and
-`doc_type`, in `action.parameters` or the request context. Each may be a
-string or a list of strings.
+`doc_type`, in `action.parameters` or the request context.
+`credential_types` may be a string or a list of strings; `doc_type` is a
+single string, as VICAL reads it.
 
 For a request with action A:
 
