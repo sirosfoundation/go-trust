@@ -451,6 +451,13 @@ func (c *X509RevocationChecker) Check(ctx context.Context, cert, issuer *x509.Ce
 	dps := rpcert.CRLDistributionPoints(cert)
 	responders := rpcert.OCSPResponders(cert)
 	if len(dps) == 0 && len(responders) == 0 {
+		if namesRevocationSource(cert) {
+			// The issuer named a channel this checker cannot use (an
+			// ldap: URL, a distribution point given as a relative name):
+			// the certificate may be revoked there.
+			out.Detail = "the certificate names only CRL distribution points or OCSP responders this checker cannot fetch (http and https only)"
+			return out
+		}
 		// The issuer names no revocation channel: nothing it issued can be
 		// revoked, so the certificate is good.
 		out.State, out.Source = rpcert.RevocationGood, RevocationSourceNone
@@ -1099,4 +1106,38 @@ func (c *X509RevocationChecker) do(req *http.Request, limit int64) ([]byte, erro
 		return nil, fmt.Errorf("larger than %d bytes", limit)
 	}
 	return body, nil
+}
+
+var (
+	oidExtCRLDistributionPoints = asn1.ObjectIdentifier{2, 5, 29, 31}
+	oidExtAuthorityInfoAccess   = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 1}
+	oidAccessMethodOCSP         = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 48, 1}
+)
+
+// namesRevocationSource reports whether cert names any revocation source,
+// usable here or not: a CRL distribution points extension, or an authority
+// information access extension with an OCSP access method. It reads the raw
+// extensions, since the parsed fields keep only URIs, and an extension it
+// cannot read counts as naming one.
+func namesRevocationSource(cert *x509.Certificate) bool {
+	for _, ext := range cert.Extensions {
+		switch {
+		case ext.Id.Equal(oidExtCRLDistributionPoints):
+			return true
+		case ext.Id.Equal(oidExtAuthorityInfoAccess):
+			var aia []struct {
+				Method   asn1.ObjectIdentifier
+				Location asn1.RawValue
+			}
+			if rest, err := asn1.Unmarshal(ext.Value, &aia); err != nil || len(rest) > 0 {
+				return true
+			}
+			for _, ad := range aia {
+				if ad.Method.Equal(oidAccessMethodOCSP) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

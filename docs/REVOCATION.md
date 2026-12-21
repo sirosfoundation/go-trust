@@ -77,7 +77,9 @@ most 128 MiB together (a larger answer is used but not cached), and at most four
 A certificate that names no CRL distribution point and no OCSP responder is
 **good**, with `"source": "none"`: its issuer signed it without a revocation
 channel, so nothing can revoke it. These extensions are covered by the
-issuer's signature and cannot be removed from the certificate.
+issuer's signature and cannot be removed from the certificate. A certificate that names
+only sources `gt` cannot fetch (an `ldap:` URL, a distribution point without
+a URI) is not in this case: it is undetermined.
 
 The status is **undetermined** in these cases:
 

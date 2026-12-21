@@ -83,6 +83,37 @@ func TestCheckCRL(t *testing.T) {
 		assert.NotEmpty(t, r.Detail)
 	})
 
+	// A source this checker cannot fetch is still a source: the certificate
+	// may be revoked there, so it is undetermined, not good (#314 review).
+	t.Run("only sources this checker cannot fetch", func(t *testing.T) {
+		p := newRevPKI(t)
+		// A distribution point that gives only a cRLIssuer, which the parser
+		// skips: DistributionPoint { cRLIssuer [2] { [6] URI } }.
+		uri, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 6, Bytes: []byte("http://ca.example/")})
+		require.NoError(t, err)
+		issuerNames, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2, IsCompound: true, Bytes: uri})
+		require.NoError(t, err)
+		dp, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: issuerNames})
+		require.NoError(t, err)
+		dps, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: dp})
+		require.NoError(t, err)
+
+		for name, tmpl := range map[string]*x509.Certificate{
+			"ldap CRL distribution point":       {CRLDistributionPoints: []string{"ldap://ldap.example/cn=CA?certificateRevocationList"}},
+			"ldap OCSP responder":               {OCSPServer: []string{"ldap://ocsp.example/"}},
+			"cRLIssuer-only distribution point": {ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 31}, Value: dps}}},
+		} {
+			tmpl.Subject = pkix.Name{CommonName: "DS"}
+			tmpl.KeyUsage = x509.KeyUsageDigitalSignature
+			leaf := p.Issue(tmpl, revocationtest.Key(t), p.CA, p.CAKey)
+			require.Empty(t, rpcert.CRLDistributionPoints(leaf), name)
+			require.Empty(t, rpcert.OCSPResponders(leaf), name)
+			r := checkerFor(p).Check(ctx, leaf, p.CA)
+			assert.Equal(t, rpcert.RevocationUndetermined, r.State, name)
+			assert.Empty(t, r.Source, name)
+		}
+	})
+
 	undetermined := map[string]func(t *testing.T, p *revocationtest.PKI) *x509.Certificate{
 		"unreachable": func(t *testing.T, p *revocationtest.PKI) *x509.Certificate {
 			p.Publish(revocationtest.CRL{})
