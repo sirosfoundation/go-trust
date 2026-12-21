@@ -365,3 +365,21 @@ func TestPolicyScoping_ReachesRegistries(t *testing.T) {
 	assert.NotContains(t, captured, WhitelistListsContextKey)
 	assert.Nil(t, PolicyStrings(&authzen.EvaluationRequest{Context: captured}, LoTESchemeTypesContextKey))
 }
+
+// RegisterPolicy refuses scoping blocks that would scope nothing, so a
+// programmatically installed policy cannot fall back to unscoped trust
+// (#311 review).
+func TestPolicyManager_RegisterRejectsEmptyScoping(t *testing.T) {
+	pm := NewPolicyManager()
+	for name, p := range map[string]*Policy{
+		"empty lote":      {Name: "a", LoTE: &LoTEPolicyConstraints{}},
+		"blank lote":      {Name: "b", LoTE: &LoTEPolicyConstraints{SchemeTypes: []string{" "}}},
+		"empty whitelist": {Name: "c", Whitelist: &WhitelistPolicyConstraints{}},
+		"blank whitelist": {Name: "d", Whitelist: &WhitelistPolicyConstraints{Lists: []string{"l", ""}}},
+	} {
+		assert.Error(t, pm.RegisterPolicy(p), name)
+		assert.True(t, pm.IsUnknownAction(p.Name), "%s: a rejected policy was registered", name)
+	}
+	require.NoError(t, pm.RegisterPolicy(&Policy{Name: "e",
+		LoTE: &LoTEPolicyConstraints{SchemeTypes: []string{"t"}}, Whitelist: &WhitelistPolicyConstraints{Lists: []string{"l"}}}))
+}

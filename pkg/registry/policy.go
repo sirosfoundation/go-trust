@@ -513,6 +513,9 @@ func (pm *PolicyManager) RegisterPolicy(policy *Policy) error {
 	if err := ValidatePolicyCredentialTypes(policy.CredentialTypes); err != nil {
 		return fmt.Errorf("policy %q: %w", policy.Name, err)
 	}
+	if err := validatePolicyScoping(policy); err != nil {
+		return fmt.Errorf("policy %q: %w", policy.Name, err)
+	}
 	action := policy.ActionName()
 	types := append([]string(nil), policy.CredentialTypes...)
 	if ap := pm.actions[action]; ap != nil {
@@ -593,6 +596,35 @@ func (pm *PolicyManager) DeclaredActions() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// validatePolicyScoping rejects an empty LoTE or whitelist block, or an empty
+// entry in one. An empty block would scope nothing, so the registry would
+// fall back to its action-name scoping: a restriction written down but not
+// applied.
+func validatePolicyScoping(policy *Policy) error {
+	check := func(setting string, entries []string) error {
+		if len(entries) == 0 {
+			return fmt.Errorf("%s is empty; remove it or name at least one", setting)
+		}
+		for _, e := range entries {
+			if strings.TrimSpace(e) == "" {
+				return fmt.Errorf("%s has an empty entry", setting)
+			}
+		}
+		return nil
+	}
+	if policy.LoTE != nil {
+		if err := check("lote.scheme_types", policy.LoTE.SchemeTypes); err != nil {
+			return err
+		}
+	}
+	if policy.Whitelist != nil {
+		if err := check("whitelist.lists", policy.Whitelist.Lists); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ValidatePolicyCredentialTypes rejects an empty or repeated credential type
