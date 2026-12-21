@@ -229,7 +229,13 @@ func promoteSingleAllowAdmin(reason map[string]interface{}, matched []string) {
 	promoteSelectedAdmin(reason, matched[0])
 }
 
-// promoteSelectedAdmin copies reason.admin of the FIRST ALLOWING result of the
+// selectedReasonKeys are the members of the selected registry's reason that
+// survive best_match dropping all_results: its admin details and the X.509
+// revocation report, which carries any revocation warning.
+var selectedReasonKeys = []string{"admin", "revocation"}
+
+// promoteSelectedAdmin copies reason.admin and reason.revocation of the
+// FIRST ALLOWING result of the
 // named registry from reason["all_results"] to the top level. Best-match calls
 // it for the winner before dropping all_results. Registry names are not
 // unique (Register allows duplicates), so a later same-named allow or deny
@@ -245,8 +251,10 @@ func promoteSelectedAdmin(reason map[string]interface{}, registry string) {
 			continue
 		}
 		if inner, ok := ri["reason"].(map[string]interface{}); ok {
-			if admin, ok := inner["admin"]; ok {
-				reason["admin"] = admin
+			for _, k := range selectedReasonKeys {
+				if v, ok := inner[k]; ok {
+					reason[k] = v
+				}
 			}
 		}
 		return

@@ -186,7 +186,9 @@ func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest)
 		return r.denyWithReason("issuer certificate chain not present in VICAL"), nil
 	}
 
-	paths, err := validateChainAgainstVical(chain, vical.CertificateInfos, r.config.CryptoExt)
+	// The matched entry is the trust point: its docType list authorises the
+	// request, so the paths revocation is checked on must end at it.
+	paths, err := validateChainAgainstVical(chain, []CertificateInfo{*matchedInfo}, r.config.CryptoExt)
 	if err != nil {
 		return r.denyWithReason(fmt.Sprintf("certificate path validation failed: %v", err)), nil
 	}

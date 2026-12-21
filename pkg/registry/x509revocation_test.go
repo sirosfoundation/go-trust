@@ -449,3 +449,58 @@ func TestRevocationSettings_DefaultCheckerIsShared(t *testing.T) {
 	own := NewX509RevocationChecker(X509RevocationCheckerConfig{})
 	assert.Same(t, own, RevocationSettings{Checker: own}.checker())
 }
+
+// A certificate the issuer signed without id-kp-OCSPSigning may not answer
+// for its siblings (RFC 6960 4.2.2.2).
+func TestCheckOCSP_UnauthorisedResponder(t *testing.T) {
+	p := newRevPKI(t)
+	leaf := p.Leaf("DS", false, true)
+	key := revocationtest.Key(t)
+	sibling := p.Issue(&x509.Certificate{Subject: pkix.Name{CommonName: "Sibling DS"}, KeyUsage: x509.KeyUsageDigitalSignature}, key, p.CA, p.CAKey)
+	p.DelegateOCSPTo(sibling, key)
+	r := checkerFor(p).Check(context.Background(), leaf, p.CA)
+	assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+	assert.Contains(t, r.Detail, "not authorised for OCSP signing")
+}
+
+// warn reports every certificate on the path; fail stops at the first
+// revoked one.
+func TestCheckPathRevocation_WarnChecksTheWholePath(t *testing.T) {
+	p := newRevPKI(t)
+	revoked := p.Leaf("DS", true, false)
+	p.Publish(revocationtest.CRL{Revoked: []*x509.Certificate{revoked}})
+	path := [][]*x509.Certificate{{revoked, p.CA, p.CA}}
+	c := checkerFor(p)
+	r := CheckPathRevocation(context.Background(), RevocationSettings{Mode: rpcert.RevocationWarn, Checker: c}, path)
+	assert.Equal(t, rpcert.RevocationRevoked, r.State)
+	assert.Len(t, r.Certificates, 2)
+	r = CheckPathRevocation(context.Background(), RevocationSettings{Mode: rpcert.RevocationFail, Checker: c}, path)
+	assert.Len(t, r.Certificates, 1)
+}
+
+// The issuer may embed its own certificate in a response it signs: it needs
+// no OCSP-signing authorisation.
+func TestCheckOCSP_IssuerEmbedsItsCertificate(t *testing.T) {
+	p := newRevPKI(t)
+	leaf := p.Leaf("DS", false, true)
+	p.DelegateOCSPTo(p.CA, p.CAKey)
+	r := checkerFor(p).Check(context.Background(), leaf, p.CA)
+	assert.Equal(t, rpcert.RevocationGood, r.State, r.Detail)
+}
+
+// A critical entry extension (a certificate issuer, making the CRL
+// indirect) refuses the whole list, including for a certificate it does not
+// list.
+func TestCheckCRL_CriticalEntryExtension(t *testing.T) {
+	p := newRevPKI(t)
+	listed := p.Leaf("Listed", true, false)
+	other := p.Leaf("Other", true, false)
+	p.Publish(revocationtest.CRL{
+		Revoked:         []*x509.Certificate{listed},
+		EntryExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 29}, Critical: true, Value: []byte{0x30, 0x00}}},
+	})
+	c := checkerFor(p)
+	r := c.Check(context.Background(), other, p.CA)
+	assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+	assert.Contains(t, r.Detail, "critical CRL entry extension")
+}

@@ -160,8 +160,11 @@ type X509RevocationChecker struct {
 type cachedCRL struct {
 	list    *x509.RevocationList
 	revoked map[string]struct{}
-	err     error
-	expires time.Time
+	// entriesErr refuses the whole list for an entry extension this checker
+	// does not handle; it is found once, when the list is fetched.
+	entriesErr error
+	err        error
+	expires    time.Time
 	// verifiedFor records the issuers (by SHA-256 of the certificate) whose
 	// key verified the list's signature.
 	verifiedFor map[[32]byte]bool
@@ -274,7 +277,9 @@ func CheckPathRevocation(ctx context.Context, s RevocationSettings, paths [][]*x
 					p.State = rpcert.RevocationUndetermined
 				}
 			}
-			if p.State == rpcert.RevocationRevoked {
+			// Failing the evaluation needs no more checks; a warning
+			// reports every certificate on the path.
+			if p.State == rpcert.RevocationRevoked && mode != rpcert.RevocationWarn {
 				break
 			}
 		}
@@ -465,6 +470,9 @@ func (c *X509RevocationChecker) checkCRL(ctx context.Context, dp string, cert, i
 	if err := crlScopeCovers(list, dp, cert); err != nil {
 		return "", err
 	}
+	if entry.entriesErr != nil {
+		return "", entry.entriesErr
+	}
 	// A verified listing counts even on an out-of-date CRL: staleness never
 	// un-revokes a certificate.
 	if _, listed := entry.revoked[string(cert.SerialNumber.Bytes())]; listed && cert.SerialNumber.Sign() >= 0 {
@@ -525,6 +533,7 @@ func (c *X509RevocationChecker) checkCRLSignature(list *x509.RevocationList, iss
 // delta CRL, one with a critical extension this checker does not handle,
 // an indirect CRL, one partitioned by reason, one restricted to another
 // kind of certificate, or one published for another distribution point.
+// Entry extensions are checked once per list by crlEntriesSupported.
 func crlScopeCovers(list *x509.RevocationList, dp string, cert *x509.Certificate) error {
 	for _, ext := range list.Extensions {
 		switch {
@@ -541,11 +550,16 @@ func crlScopeCovers(list *x509.RevocationList, dp string, cert *x509.Certificate
 			}
 		}
 	}
+	return nil
+}
+
+// crlEntriesSupported refuses a list with a critical entry extension: a
+// certificate issuer (an indirect CRL) or another extension that changes
+// whom the entry is about.
+func crlEntriesSupported(list *x509.RevocationList) error {
 	for _, e := range list.RevokedCertificateEntries {
 		for _, ext := range e.Extensions {
 			if ext.Critical {
-				// Certificate issuer (an indirect CRL) or another entry
-				// extension that changes whom the entry is about.
 				return fmt.Errorf("unsupported critical CRL entry extension %v", ext.Id)
 			}
 		}
@@ -716,7 +730,7 @@ func (c *X509RevocationChecker) fetchCRL(ctx context.Context, uri string) *cache
 	if !expires.After(now) {
 		expires = now.Add(failedRevocationCacheTTL)
 	}
-	return &cachedCRL{list: list, revoked: revoked, expires: expires, verifiedFor: map[[32]byte]bool{}}
+	return &cachedCRL{list: list, revoked: revoked, entriesErr: crlEntriesSupported(list), expires: expires, verifiedFor: map[[32]byte]bool{}}
 }
 
 // checkOCSP asks the responder at uri about cert. The response must be
@@ -737,8 +751,16 @@ func (c *X509RevocationChecker) checkOCSP(ctx context.Context, uri string, cert,
 	if err != nil {
 		return "", fmt.Errorf("response: %w", err)
 	}
-	if resp.Certificate != nil && (now.Before(resp.Certificate.NotBefore) || now.After(resp.Certificate.NotAfter)) {
-		return "", errors.New("the delegated responder certificate is not valid now")
+	if resp.Certificate != nil && !resp.Certificate.Equal(issuer) {
+		// RFC 6960 4.2.2.2: a delegated responder is authorised by the
+		// issuer with id-kp-OCSPSigning; any other certificate the issuer
+		// signed may not answer for its siblings.
+		if !hasExtKeyUsage(resp.Certificate, x509.ExtKeyUsageOCSPSigning) {
+			return "", errors.New("the delegated responder certificate is not authorised for OCSP signing")
+		}
+		if now.Before(resp.Certificate.NotBefore) || now.After(resp.Certificate.NotAfter) {
+			return "", errors.New("the delegated responder certificate is not valid now")
+		}
 	}
 	switch {
 	case resp.Status == ocsp.Revoked:
@@ -752,6 +774,15 @@ func (c *X509RevocationChecker) checkOCSP(ctx context.Context, uri string, cert,
 	default:
 		return "", errors.New("the responder does not know the certificate")
 	}
+}
+
+func hasExtKeyUsage(cert *x509.Certificate, want x509.ExtKeyUsage) bool {
+	for _, u := range cert.ExtKeyUsage {
+		if u == want {
+			return true
+		}
+	}
+	return false
 }
 
 // ocspResponse returns the responder's answer to reqDER, from the cache or

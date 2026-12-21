@@ -268,3 +268,31 @@ func TestNilResponseDoesNotHideCodedDenialFirstMatchAndSequential(t *testing.T) 
 		})
 	}
 }
+
+// best_match drops all_results; the winner's revocation report, with its
+// warning, must survive it, with and without a policy.
+func TestBestMatchKeepsRevocationDetails(t *testing.T) {
+	reg := &mockRegistry{
+		name: "r", resourceTypes: []string{"x5c"}, healthy: true,
+		evaluateResponse: &authzen.EvaluationResponse{Decision: true, Context: &authzen.EvaluationResponseContext{
+			Reason: map[string]interface{}{"revocation": map[string]interface{}{"state": "revoked", "warning": "revoked"}},
+		}},
+	}
+	req := &authzen.EvaluationRequest{Subject: authzen.Subject{Type: "key", ID: "x"}, Resource: authzen.Resource{Type: "x5c", ID: "x"}}
+	mgr := NewRegistryManager(BestMatch, 5*time.Second)
+	mgr.Register(reg)
+	for name, eval := range map[string]func() (*authzen.EvaluationResponse, error){
+		"plain": func() (*authzen.EvaluationResponse, error) { return mgr.Evaluate(context.Background(), req) },
+		"policy": func() (*authzen.EvaluationResponse, error) {
+			return mgr.evaluateBestMatchWithPolicy(context.Background(), req, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := eval()
+			require.NoError(t, err)
+			require.True(t, resp.Decision)
+			assert.NotContains(t, resp.Context.Reason, "all_results")
+			assert.Equal(t, map[string]interface{}{"state": "revoked", "warning": "revoked"}, resp.Context.Reason["revocation"])
+		})
+	}
+}

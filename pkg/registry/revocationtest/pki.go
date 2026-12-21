@@ -130,6 +130,8 @@ type CRL struct {
 	// Issuer is the certificate the CRL is issued under (the CA when nil).
 	Issuer     *x509.Certificate
 	Extensions []pkix.Extension
+	// EntryExtensions are added to every revoked entry.
+	EntryExtensions []pkix.Extension
 }
 
 // Publish makes the distribution point serve c.
@@ -149,7 +151,7 @@ func (p *PKI) Publish(c CRL) {
 	}
 	var entries []x509.RevocationListEntry
 	for _, r := range c.Revoked {
-		entries = append(entries, x509.RevocationListEntry{SerialNumber: r.SerialNumber, RevocationTime: p.Now.Add(-time.Minute)})
+		entries = append(entries, x509.RevocationListEntry{SerialNumber: r.SerialNumber, RevocationTime: p.Now.Add(-time.Minute), ExtraExtensions: c.EntryExtensions})
 	}
 	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
 		Number:                    big.NewInt(serials.Add(1)),
@@ -209,6 +211,12 @@ func (p *PKI) DelegateOCSP(notBefore, notAfter time.Time) {
 	if cert, err = x509.ParseCertificate(der); err != nil {
 		p.t.Fatal(err)
 	}
+	p.DelegateOCSPTo(cert, key)
+}
+
+// DelegateOCSPTo makes the responder sign with cert and key, whatever cert
+// is authorised for.
+func (p *PKI) DelegateOCSPTo(cert *x509.Certificate, key *ecdsa.PrivateKey) {
 	p.mu.Lock()
 	p.responder, p.responderKey = cert, key
 	p.mu.Unlock()

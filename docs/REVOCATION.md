@@ -50,7 +50,9 @@ even if the CRL is out of date. A CRL that does not list the certificate
 means good only if it is current, that is, before its `nextUpdate`.
 
 An OCSP response gives an answer only when it is signed by the issuer, or by
-a responder the issuer delegated to, and it is current.
+a responder certificate the issuer signed with the `id-kp-OCSPSigning`
+extended key usage and that is valid now. A "good" answer must also be
+current; a "revoked" answer counts whenever it was signed.
 
 CRLs and OCSP responses are cached until their `nextUpdate`, and never for
 more than an hour. A failed fetch is cached for a minute.
@@ -77,7 +79,9 @@ When the decision is allow, `context.reason.revocation` describes the check:
 ```
 
 In `warn` mode, a revoked or undetermined certificate is allowed, and the
-`revocation` member also carries a `warning`.
+`revocation` member lists every certificate on the path and also carries a
+`warning`. Under the `best_match` strategy, the selected registry's
+`revocation` member is kept.
 
 In `fail` mode:
 
