@@ -339,7 +339,8 @@ func (m *RegistryManager) resolvePolicyContext(req *authzen.EvaluationRequest) *
 		// Only an action with typed policies reads the types to choose a
 		// policy, so only there can unreadable types matter. Elsewhere they
 		// are ignored here, as they were before policies could be typed.
-		if err != nil && pm.hasTypedPolicies(actionName) {
+		policyCtx.TypedSelection = pm.hasTypedPolicies(actionName)
+		if err != nil && policyCtx.TypedSelection {
 			policyCtx.CredentialTypesErr = err
 			return policyCtx
 		}
@@ -462,6 +463,19 @@ func (m *RegistryManager) applyPolicyToRequest(req *authzen.EvaluationRequest, p
 			if clientSuppliableContextKey(k) {
 				req.Context[k] = v
 			}
+		}
+	}
+
+	// Where the credential types chose the policy, registries judge the same
+	// types: the normalized list, including doc_type and types from either
+	// source. Otherwise a policy selected by doc_type would skip what the
+	// registries derive from credential_types, such as OIDFed
+	// credential_type_trust_marks. Policy settings below still override it.
+	if policyCtx.TypedSelection {
+		if len(policyCtx.CredentialTypes) > 0 {
+			req.Context["credential_types"] = policyCtx.CredentialTypes
+		} else {
+			delete(req.Context, "credential_types")
 		}
 	}
 

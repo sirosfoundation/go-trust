@@ -246,3 +246,43 @@ func TestRequestCredentialTypes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, got)
 }
+
+// Registries judge the credential types that chose the policy (#310 review):
+// a PID policy selected by doc_type must still apply what the registries
+// derive from credential_types.
+func TestPolicySelection_RegistriesSeeTheSelectingTypes(t *testing.T) {
+	var captured map[string]interface{}
+	mgr := newCapturingManager(t, &captured)
+	pm := NewPolicyManager()
+	require.NoError(t, pm.RegisterPolicy(&Policy{
+		Name: "pid-provider", Action: "credential-issuer", CredentialTypes: []string{pidDoctype, pidVCT},
+		OIDFed: &OIDFedPolicyConstraints{CredentialTypeTrustMarks: map[string][]string{pidDoctype: {"https://tm.example/pid"}}},
+	}))
+	require.NoError(t, pm.RegisterPolicy(&Policy{Name: "credential-issuer"}))
+	require.NoError(t, pm.RegisterPolicy(&Policy{Name: "credential-verifier"}))
+	mgr.SetPolicyManager(pm)
+
+	run := func(action string, params, ctx map[string]interface{}) map[string]interface{} {
+		t.Helper()
+		req := x5cRequest(ctx)
+		req.Action = &authzen.Action{Name: action, Parameters: params}
+		_, err := mgr.Evaluate(context.Background(), req)
+		require.NoError(t, err)
+		return captured
+	}
+
+	got := run("credential-issuer", map[string]interface{}{"doc_type": pidDoctype}, nil)
+	assert.Equal(t, []string{pidDoctype}, got["credential_types"], "doc_type reaches registries as a credential type")
+	assert.Equal(t, "pid-provider", got["_policy"])
+	assert.NotNil(t, got["credential_type_trust_marks"])
+
+	got = run("credential-issuer", map[string]interface{}{"credential_types": pidVCT}, map[string]interface{}{"credential_types": []interface{}{pidDoctype}})
+	assert.Equal(t, []string{pidVCT, pidDoctype}, got["credential_types"], "scalar and context types are merged")
+
+	got = run("credential-issuer", map[string]interface{}{"credential_types": []interface{}{}}, nil)
+	assert.NotContains(t, got, "credential_types")
+
+	// An action without typed policies keeps the client's value as sent.
+	got = run("credential-verifier", map[string]interface{}{"credential_types": pidVCT, "doc_type": pidDoctype}, nil)
+	assert.Equal(t, pidVCT, got["credential_types"])
+}

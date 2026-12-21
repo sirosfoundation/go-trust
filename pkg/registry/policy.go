@@ -653,6 +653,10 @@ type PolicyContext struct {
 	// Resolution says how Policy was found, or why there is none.
 	Resolution PolicyResolution
 
+	// TypedSelection is set when the action has policies that declare
+	// credential types, so CredentialTypes took part in choosing Policy.
+	TypedSelection bool
+
 	// CredentialTypesErr is set when the request's credential_types could not
 	// be read; the request is denied.
 	CredentialTypesErr error
