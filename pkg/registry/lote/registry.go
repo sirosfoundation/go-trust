@@ -414,7 +414,11 @@ func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest)
 		// as equivalent to "registered but not yet notified in LoTE".
 		// Release the RLock before the (potentially blocking) network call to avoid
 		// stalling concurrent refreshes or other evaluations under the writer lock.
-		if r.config.RegisterClient != nil {
+		// A register entry says the subject is a registered relying party,
+		// not that it is listed under a type the request's policy permits,
+		// so a policy-scoped request does not fall back to the register.
+		policyScoped := len(registry.PolicyStrings(req, registry.LoTESchemeTypesContextKey)) > 0
+		if r.config.RegisterClient != nil && !policyScoped {
 			regClient := r.config.RegisterClient
 			r.mu.RUnlock()
 			regEnt, regErr := regClient.LookupRP(ctx, subjectID)

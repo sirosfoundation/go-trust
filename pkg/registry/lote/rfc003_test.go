@@ -299,6 +299,28 @@ func TestEvaluate_RegisterFallback_Grants(t *testing.T) {
 	assert.Contains(t, resp.Context.Reason["admin"], "National Register fallback")
 }
 
+// A policy's scheme types are not established by a register entry, so a
+// policy-scoped request does not fall back to the register (#311 review).
+func TestEvaluate_RegisterFallback_NotForPolicyScopedRequests(t *testing.T) {
+	path := writeEmptyLoTE(t)
+	rc := &stubRegisterClient{result: &rpcert.RPEntitlements{
+		RPIdentifier:       "https://example.com/rp",
+		RegistrationStatus: rpcert.StatusRegistered,
+	}}
+	r, err := New(Config{Revocation: revocationOff, Sources: []string{path}, RegisterClient: rc, RequireRole: true})
+	require.NoError(t, err)
+
+	resp, err := r.Evaluate(context.Background(), &authzen.EvaluationRequest{
+		Subject:  authzen.Subject{ID: "https://example.com/rp"},
+		Resource: authzen.Resource{Type: "jwk"},
+		Action:   &authzen.Action{Name: "credential-issuer"},
+		Context:  map[string]interface{}{registry.LoTESchemeTypesContextKey: []string{etsi119602.LoTETypePIDProviders}},
+	})
+	require.NoError(t, err)
+	assert.False(t, resp.Decision, "%v", resp.Context.Reason)
+	assert.False(t, rc.called, "the register was consulted for a policy-scoped request")
+}
+
 func TestEvaluate_RegisterFallback_Denies_WhenRegisterFails(t *testing.T) {
 	path := writeEmptyLoTE(t)
 	rc := &stubRegisterClient{err: fmt.Errorf("register unavailable")}
