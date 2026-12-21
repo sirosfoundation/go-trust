@@ -85,6 +85,9 @@ var (
 	oidExtDeltaCRLIndicator        = asn1.ObjectIdentifier{2, 5, 29, 27}
 	oidExtCRLNumber                = asn1.ObjectIdentifier{2, 5, 29, 20}
 	oidExtAuthorityKeyID           = asn1.ObjectIdentifier{2, 5, 29, 35}
+	// oidOCSPNoCheck is id-pkix-ocsp-nocheck (RFC 6960 4.2.2.2.1): the
+	// issuer vouches for a delegated responder for its lifetime.
+	oidOCSPNoCheck = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 48, 1, 5}
 )
 
 // ParseRevocationMode reads a revocation_mode setting. An absent or empty
@@ -874,6 +877,9 @@ func (c *X509RevocationChecker) checkOCSP(ctx context.Context, uri string, cert,
 		if now.Before(resp.Certificate.NotBefore) || now.After(resp.Certificate.NotAfter) {
 			return "", errors.New("the delegated responder certificate is not valid now")
 		}
+		if err := c.responderNotRevoked(ctx, resp.Certificate, issuer); err != nil {
+			return "", err
+		}
 	}
 	switch {
 	case resp.Status == ocsp.Revoked:
@@ -887,6 +893,34 @@ func (c *X509RevocationChecker) checkOCSP(ctx context.Context, uri string, cert,
 	default:
 		return "", errors.New("the responder does not know the certificate")
 	}
+}
+
+// responderNotRevoked checks a delegated responder's certificate (RFC 6960
+// 4.2.2.2.1): one with id-pkix-ocsp-nocheck is trusted for its lifetime,
+// any other must be on a current CRL of the issuer that does not list it.
+// Only CRLs are used, so checking a responder never asks a responder.
+func (c *X509RevocationChecker) responderNotRevoked(ctx context.Context, responder, issuer *x509.Certificate) error {
+	for _, ext := range responder.Extensions {
+		if ext.Id.Equal(oidOCSPNoCheck) {
+			return nil
+		}
+	}
+	var problems []string
+	for _, dp := range rpcert.CRLDistributionPoints(responder) {
+		state, err := c.checkCRL(ctx, dp, responder, issuer)
+		switch {
+		case state == rpcert.RevocationRevoked:
+			return errors.New("the delegated responder certificate is revoked")
+		case err == nil:
+			return nil
+		default:
+			problems = append(problems, dp+": "+err.Error())
+		}
+	}
+	if len(problems) == 0 {
+		return errors.New("the delegated responder certificate has neither id-pkix-ocsp-nocheck nor a CRL distribution point")
+	}
+	return fmt.Errorf("the delegated responder certificate's revocation is undetermined: %s", strings.Join(problems, "; "))
 }
 
 // The ASN.1 of an OCSP response down to the CertIDs (RFC 6960 4.2.1), for

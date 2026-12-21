@@ -53,7 +53,9 @@ An OCSP response gives an answer only when it names the certificate's
 issuer (both issuer hashes of its CertID match) and is signed by the issuer,
 or by a responder certificate the issuer signed with the `id-kp-OCSPSigning`
 extended key usage, that allows digital signatures and carries no critical
-extension go-trust does not handle, and that is valid now. A "good" answer must also be
+extension go-trust does not handle, and that is valid now. Unless it carries
+`id-pkix-ocsp-nocheck`, such a responder certificate must also be on a
+current CRL of the issuer that does not list it. A "good" answer must also be
 current; a "revoked" answer counts whenever it was signed.
 
 CRLs and OCSP responses are cached until their `nextUpdate`, and never for

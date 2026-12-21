@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"io"
 	"math/big"
@@ -199,19 +200,25 @@ func (p *PKI) ServeCRLAsPEM() {
 	p.mu.Unlock()
 }
 
+// OCSPNoCheck is the id-pkix-ocsp-nocheck extension of a delegated OCSP
+// responder whose revocation is not to be checked.
+var OCSPNoCheck = pkix.Extension{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 48, 1, 5}, Value: []byte{0x05, 0x00}}
+
 // DelegateOCSP makes the responder sign with a delegated responder
 // certificate the CA issues, valid from notBefore to notAfter.
 func (p *PKI) DelegateOCSP(notBefore, notAfter time.Time) {
 	p.t.Helper()
 	key := Key(p.t)
 	cert := p.Issue(&x509.Certificate{
-		Subject:     pkix.Name{CommonName: "OCSP Responder"},
-		KeyUsage:    x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning},
+		Subject:         pkix.Name{CommonName: "OCSP Responder"},
+		KeyUsage:        x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning},
+		ExtraExtensions: []pkix.Extension{OCSPNoCheck},
 	}, key, p.CA, p.CAKey)
 	// Issue sets a validity around Now; replace it as asked.
 	tmpl := *cert
 	tmpl.NotBefore, tmpl.NotAfter = notBefore, notAfter
+	tmpl.ExtraExtensions = []pkix.Extension{OCSPNoCheck}
 	der, err := x509.CreateCertificate(rand.Reader, &tmpl, p.CA, &key.PublicKey, p.CAKey)
 	if err != nil {
 		p.t.Fatal(err)

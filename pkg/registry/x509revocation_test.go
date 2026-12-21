@@ -699,3 +699,61 @@ func TestCheckOCSP_DelegatedResponderRestrictions(t *testing.T) {
 		})
 	}
 }
+
+// A delegated responder without id-pkix-ocsp-nocheck is checked on the
+// issuer's CRL; its answers count only while it is not revoked.
+func TestCheckOCSP_DelegatedResponderRevocation(t *testing.T) {
+	issueResponder := func(p *revocationtest.PKI, crl bool) {
+		t.Helper()
+		key := revocationtest.Key(t)
+		tmpl := &x509.Certificate{
+			Subject:     pkix.Name{CommonName: "Responder"},
+			KeyUsage:    x509.KeyUsageDigitalSignature,
+			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning},
+		}
+		if crl {
+			tmpl.CRLDistributionPoints = []string{p.CRLURL()}
+		}
+		p.DelegateOCSPTo(p.Issue(tmpl, key, p.CA, p.CAKey), key)
+	}
+	t.Run("not on the CRL", func(t *testing.T) {
+		p := newRevPKI(t)
+		leaf := p.Leaf("DS", false, true)
+		issueResponder(p, true)
+		p.Publish(revocationtest.CRL{})
+		r := checkerFor(p).Check(context.Background(), leaf, p.CA)
+		assert.Equal(t, rpcert.RevocationGood, r.State, r.Detail)
+	})
+	t.Run("revoked", func(t *testing.T) {
+		p := newRevPKI(t)
+		leaf := p.Leaf("DS", false, true)
+		key := revocationtest.Key(t)
+		resp := p.Issue(&x509.Certificate{
+			Subject:               pkix.Name{CommonName: "Responder"},
+			KeyUsage:              x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning},
+			CRLDistributionPoints: []string{p.CRLURL()},
+		}, key, p.CA, p.CAKey)
+		p.DelegateOCSPTo(resp, key)
+		p.Publish(revocationtest.CRL{Revoked: []*x509.Certificate{resp}})
+		r := checkerFor(p).Check(context.Background(), leaf, p.CA)
+		assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+		assert.Contains(t, r.Detail, "responder certificate is revoked")
+	})
+	t.Run("CRL unavailable", func(t *testing.T) {
+		p := newRevPKI(t)
+		leaf := p.Leaf("DS", false, true)
+		issueResponder(p, true)
+		r := checkerFor(p).Check(context.Background(), leaf, p.CA)
+		assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+		assert.Contains(t, r.Detail, "revocation is undetermined")
+	})
+	t.Run("no CRL and no nocheck", func(t *testing.T) {
+		p := newRevPKI(t)
+		leaf := p.Leaf("DS", false, true)
+		issueResponder(p, false)
+		r := checkerFor(p).Check(context.Background(), leaf, p.CA)
+		assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+		assert.Contains(t, r.Detail, "neither id-pkix-ocsp-nocheck")
+	})
+}
