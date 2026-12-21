@@ -41,6 +41,14 @@ type PKI struct {
 	responder      *x509.Certificate
 	responderKey   *ecdsa.PrivateKey
 
+	// OCSPCertIDIssuer is the issuer the OCSP responder's answers name
+	// (the CA when nil).
+	OCSPCertIDIssuer *x509.Certificate
+
+	// OCSPOmitResponderCert leaves the responder's certificate out of its
+	// answers.
+	OCSPOmitResponderCert bool
+
 	// OCSPValidity is how long after Now an OCSP response's nextUpdate is
 	// (an hour when zero).
 	OCSPValidity time.Duration
@@ -273,9 +281,15 @@ func (p *PKI) serve(w http.ResponseWriter, r *http.Request) {
 		signer, signerKey := p.CA, p.CAKey
 		if responder != nil {
 			signer, signerKey = responder, responderKey
-			tmpl.Certificate = responder
+			if !p.OCSPOmitResponderCert {
+				tmpl.Certificate = responder
+			}
 		}
-		der, err := ocsp.CreateResponse(p.CA, signer, tmpl, signerKey)
+		certIDIssuer := p.CA
+		if p.OCSPCertIDIssuer != nil {
+			certIDIssuer = p.OCSPCertIDIssuer
+		}
+		der, err := ocsp.CreateResponse(certIDIssuer, signer, tmpl, signerKey)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			return

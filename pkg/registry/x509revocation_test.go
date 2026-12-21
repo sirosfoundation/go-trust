@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -413,20 +415,49 @@ func TestCheckCRL_MoreCases(t *testing.T) {
 }
 
 func TestRevocationCacheEviction(t *testing.T) {
-	c := NewX509RevocationChecker(X509RevocationCheckerConfig{})
 	now := time.Now()
-	for i := range maxRevocationCacheEntries {
-		expires := now.Add(time.Hour)
-		if i%2 == 0 {
-			expires = now.Add(-time.Minute)
+	newChecker := func() *X509RevocationChecker {
+		return NewX509RevocationChecker(X509RevocationCheckerConfig{Now: func() time.Time { return now }})
+	}
+	t.Run("entry limit, expired first", func(t *testing.T) {
+		c := newChecker()
+		for i := range maxRevocationCacheEntries {
+			expires := now.Add(time.Hour)
+			if i%2 == 0 {
+				expires = now.Add(-time.Minute)
+			}
+			c.storeCRL(fmt.Sprint(i), &cachedCRL{expires: expires})
 		}
-		c.crls[fmt.Sprint(i)] = &cachedCRL{expires: expires}
-	}
-	c.evictCRLs(now)
-	assert.Less(t, len(c.crls), maxRevocationCacheEntries)
-	for _, e := range c.crls {
-		assert.True(t, now.Before(e.expires), "expired entries go first")
-	}
+		c.storeCRL("new", &cachedCRL{expires: now.Add(time.Hour)})
+		assert.LessOrEqual(t, len(c.crls), maxRevocationCacheEntries)
+		for _, e := range c.crls {
+			assert.True(t, now.Before(e.expires), "expired entries go first")
+		}
+	})
+	t.Run("byte budget across both caches", func(t *testing.T) {
+		c := newChecker()
+		big := int64(maxCRLBytes)
+		for i := range 8 {
+			c.storeCRL(fmt.Sprint(i), &cachedCRL{expires: now.Add(time.Hour), size: big})
+			c.storeOCSP(fmt.Sprint(i), &cachedOCSP{expires: now.Add(time.Hour), size: 1 << 20})
+		}
+		assert.LessOrEqual(t, c.cached, int64(maxRevocationCacheBytes))
+		var sum int64
+		for _, e := range c.crls {
+			sum += e.size
+		}
+		for _, e := range c.ocsps {
+			sum += e.size
+		}
+		assert.Equal(t, sum, c.cached, "the running total matches the entries")
+		assert.Contains(t, c.crls, "7", "the newest entry is kept")
+	})
+	t.Run("replacing an entry does not count it twice", func(t *testing.T) {
+		c := newChecker()
+		c.storeOCSP("k", &cachedOCSP{expires: now.Add(time.Hour), size: 100})
+		c.storeOCSP("k", &cachedOCSP{expires: now.Add(time.Hour), size: 50})
+		assert.Equal(t, int64(50), c.cached)
+	})
 }
 
 func TestRevocationFetchLimit(t *testing.T) {
@@ -503,4 +534,124 @@ func TestCheckCRL_CriticalEntryExtension(t *testing.T) {
 	r := c.Check(context.Background(), other, p.CA)
 	assert.Equal(t, rpcert.RevocationUndetermined, r.State)
 	assert.Contains(t, r.Detail, "critical CRL entry extension")
+}
+
+// A shared responder's answer for another issuer's certificate with the
+// same serial is not an answer for this one, even when signed by this
+// issuer.
+func TestCheckOCSP_CertIDNamesAnotherIssuer(t *testing.T) {
+	p := newRevPKI(t)
+	leaf := p.Leaf("DS", false, true)
+	p.OCSPCertIDIssuer = revocationtest.New(t).CA
+	r := checkerFor(p).Check(context.Background(), leaf, p.CA)
+	assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+	assert.Contains(t, r.Detail, "another issuer")
+}
+
+// An intermediate (not self-signed) that signs its own OCSP responses and
+// embeds its certificate is answering for itself.
+func TestCheckOCSP_IntermediateEmbedsItsCertificate(t *testing.T) {
+	p := newRevPKI(t)
+	interKey := revocationtest.Key(t)
+	inter := p.Issue(&x509.Certificate{
+		Subject:               pkix.Name{CommonName: "Intermediate"},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}, interKey, p.CA, p.CAKey)
+	leaf := p.Issue(&x509.Certificate{
+		Subject:    pkix.Name{CommonName: "DS"},
+		KeyUsage:   x509.KeyUsageDigitalSignature,
+		OCSPServer: []string{p.OCSPURL()},
+	}, revocationtest.Key(t), inter, interKey)
+	p.OCSPCertIDIssuer = inter
+	p.DelegateOCSPTo(inter, interKey)
+	r := checkerFor(p).Check(context.Background(), leaf, inter)
+	assert.Equal(t, rpcert.RevocationGood, r.State, r.Detail)
+
+	// The same response does not answer for a certificate of another issuer.
+	r = checkerFor(p).Check(context.Background(), leaf, p.CA)
+	assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+}
+
+// A responder certificate the issuer did not sign is refused even with the
+// OCSP-signing usage.
+func TestCheckOCSP_ResponderNotSignedByTheIssuer(t *testing.T) {
+	p := newRevPKI(t)
+	other := revocationtest.New(t)
+	leaf := p.Leaf("DS", false, true)
+	key := revocationtest.Key(t)
+	stranger := other.Issue(&x509.Certificate{
+		Subject:     pkix.Name{CommonName: "Stranger Responder"},
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning},
+	}, key, other.CA, other.CAKey)
+	p.DelegateOCSPTo(stranger, key)
+	r := checkerFor(p).Check(context.Background(), leaf, p.CA)
+	assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+	assert.Contains(t, r.Detail, "not signed by the issuer")
+}
+
+// A response with no embedded certificate must be signed by the issuer.
+func TestCheckOCSP_UnembeddedSignerMustBeTheIssuer(t *testing.T) {
+	p := newRevPKI(t)
+	leaf := p.Leaf("DS", false, true)
+	key := revocationtest.Key(t)
+	stranger := revocationtest.New(t).Issue(&x509.Certificate{Subject: pkix.Name{CommonName: "Stranger"}}, key, nil, nil)
+	p.DelegateOCSPTo(stranger, key)
+	p.OCSPOmitResponderCert = true
+	r := checkerFor(p).Check(context.Background(), leaf, p.CA)
+	assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+	assert.Contains(t, r.Detail, "not signed by the issuer")
+}
+
+// Both issuer hashes must match: an answer naming another CA that shares
+// this issuer's key is about that CA's certificates.
+func TestCheckOCSP_CertIDNamesAnotherIssuerWithTheSameKey(t *testing.T) {
+	p := newRevPKI(t)
+	leaf := p.Leaf("DS", false, true)
+	p.OCSPCertIDIssuer = p.Issue(&x509.Certificate{
+		Subject:               pkix.Name{CommonName: "Renamed CA"},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}, p.CAKey, nil, nil)
+	r := checkerFor(p).Check(context.Background(), leaf, p.CA)
+	assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+	assert.Contains(t, r.Detail, "another issuer")
+}
+
+// The fetches in flight are bounded.
+func TestRevocationFetchesBounded(t *testing.T) {
+	var inFlight, peak atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := inFlight.Add(1)
+		for {
+			old := peak.Load()
+			if n <= old || peak.CompareAndSwap(old, n) {
+				break
+			}
+		}
+		<-release
+		inFlight.Add(-1)
+	}))
+	t.Cleanup(srv.Close)
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock) // runs before srv.Close, which waits for the handlers
+	c := NewX509RevocationChecker(X509RevocationCheckerConfig{AllowPrivateIPs: true})
+	var wg sync.WaitGroup
+	for i := range 3 * maxConcurrentRevocationFetches {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = c.get(context.Background(), fmt.Sprintf("%s/%d", srv.URL, i), 16)
+		}()
+	}
+	require.Eventually(t, func() bool { return inFlight.Load() == maxConcurrentRevocationFetches }, 5*time.Second, 5*time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	unblock()
+	wg.Wait()
+	assert.Equal(t, int32(maxConcurrentRevocationFetches), peak.Load())
 }

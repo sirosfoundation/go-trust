@@ -6,11 +6,13 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"slices"
 	"strings"
@@ -62,6 +64,15 @@ const (
 	failedRevocationCacheTTL = time.Minute
 	// maxRevocationCacheEntries bounds each cache.
 	maxRevocationCacheEntries = 1024
+	// maxRevocationCacheBytes bounds the memory both caches hold together,
+	// estimated from the fetched bytes and the revoked entries indexed.
+	maxRevocationCacheBytes = 128 << 20
+	// maxConcurrentRevocationFetches bounds the fetches in flight, and so
+	// the response bodies being read and parsed at once.
+	maxConcurrentRevocationFetches = 4
+	// crlEntryOverhead estimates the memory a parsed and indexed revoked
+	// entry takes beyond its encoding.
+	crlEntryOverhead = 160
 	// revocationClockSkew is tolerated between thisUpdate and our clock.
 	revocationClockSkew = 5 * time.Minute
 	// maxPathsChecked bounds how many of the paths a verification returned
@@ -154,7 +165,11 @@ type X509RevocationChecker struct {
 	mu    sync.Mutex
 	crls  map[string]*cachedCRL
 	ocsps map[string]*cachedOCSP
-	group singleflight.Group
+	// cached is the estimated size of every entry in crls and ocsps.
+	cached int64
+	group  singleflight.Group
+	// fetches holds a slot for each fetch in flight.
+	fetches chan struct{}
 }
 
 type cachedCRL struct {
@@ -164,6 +179,7 @@ type cachedCRL struct {
 	// does not handle; it is found once, when the list is fetched.
 	entriesErr error
 	err        error
+	size       int64
 	expires    time.Time
 	// verifiedFor records the issuers (by SHA-256 of the certificate) whose
 	// key verified the list's signature.
@@ -174,6 +190,7 @@ type cachedOCSP struct {
 	der     []byte
 	err     error
 	expires time.Time
+	size    int64
 }
 
 // NewX509RevocationChecker returns a checker. CRLs are fetched over http
@@ -197,11 +214,12 @@ func NewX509RevocationChecker(cfg X509RevocationCheckerConfig) *X509RevocationCh
 		now = time.Now
 	}
 	return &X509RevocationChecker{
-		client: client,
-		ext:    cfg.CryptoExt,
-		now:    now,
-		crls:   make(map[string]*cachedCRL),
-		ocsps:  make(map[string]*cachedOCSP),
+		client:  client,
+		ext:     cfg.CryptoExt,
+		now:     now,
+		crls:    make(map[string]*cachedCRL),
+		ocsps:   make(map[string]*cachedOCSP),
+		fetches: make(chan struct{}, maxConcurrentRevocationFetches),
 	}
 }
 
@@ -669,10 +687,7 @@ func (c *X509RevocationChecker) crl(ctx context.Context, uri string) (*cachedCRL
 	ch := c.group.DoChan("crl "+uri, func() (interface{}, error) {
 		e := c.fetchCRL(context.WithoutCancel(ctx), uri)
 		c.mu.Lock()
-		if len(c.crls) >= maxRevocationCacheEntries {
-			c.evictCRLs(c.now())
-		}
-		c.crls[uri] = e
+		c.storeCRL(uri, e)
 		c.mu.Unlock()
 		return e, nil
 	})
@@ -685,17 +700,66 @@ func (c *X509RevocationChecker) crl(ctx context.Context, uri string) (*cachedCRL
 	}
 }
 
-func (c *X509RevocationChecker) evictCRLs(now time.Time) {
+// storeCRL and storeOCSP cache an entry within the entry and byte limits.
+// They are called with c.mu held.
+func (c *X509RevocationChecker) storeCRL(key string, e *cachedCRL) {
+	if old, ok := c.crls[key]; ok {
+		c.dropCRL(key, old)
+	}
+	c.makeRoom(e.size, func() bool { return len(c.crls) >= maxRevocationCacheEntries })
+	c.crls[key] = e
+	c.cached += e.size
+}
+
+func (c *X509RevocationChecker) storeOCSP(key string, e *cachedOCSP) {
+	if old, ok := c.ocsps[key]; ok {
+		c.dropOCSP(key, old)
+	}
+	c.makeRoom(e.size, func() bool { return len(c.ocsps) >= maxRevocationCacheEntries })
+	c.ocsps[key] = e
+	c.cached += e.size
+}
+
+func (c *X509RevocationChecker) dropCRL(key string, e *cachedCRL) {
+	delete(c.crls, key)
+	c.cached -= e.size
+}
+
+func (c *X509RevocationChecker) dropOCSP(key string, e *cachedOCSP) {
+	delete(c.ocsps, key)
+	c.cached -= e.size
+}
+
+// makeRoom evicts until an entry of size bytes fits and kindFull (the
+// entry limit of its cache) no longer holds: expired entries first, then
+// any.
+func (c *X509RevocationChecker) makeRoom(size int64, kindFull func() bool) {
+	full := func() bool { return c.cached+size > maxRevocationCacheBytes || kindFull() }
+	if !full() {
+		return
+	}
+	now := c.now()
 	for k, e := range c.crls {
 		if !now.Before(e.expires) {
-			delete(c.crls, k)
+			c.dropCRL(k, e)
 		}
 	}
-	for k := range c.crls {
-		if len(c.crls) < maxRevocationCacheEntries {
-			break
+	for k, e := range c.ocsps {
+		if !now.Before(e.expires) {
+			c.dropOCSP(k, e)
 		}
-		delete(c.crls, k)
+	}
+	for k, e := range c.crls {
+		if !full() {
+			return
+		}
+		c.dropCRL(k, e)
+	}
+	for k, e := range c.ocsps {
+		if !full() {
+			return
+		}
+		c.dropOCSP(k, e)
 	}
 }
 
@@ -730,7 +794,10 @@ func (c *X509RevocationChecker) fetchCRL(ctx context.Context, uri string) *cache
 	if !expires.After(now) {
 		expires = now.Add(failedRevocationCacheTTL)
 	}
-	return &cachedCRL{list: list, revoked: revoked, entriesErr: crlEntriesSupported(list), expires: expires, verifiedFor: map[[32]byte]bool{}}
+	return &cachedCRL{
+		list: list, revoked: revoked, entriesErr: crlEntriesSupported(list), expires: expires, verifiedFor: map[[32]byte]bool{},
+		size: int64(len(body)) + int64(len(list.RevokedCertificateEntries))*crlEntryOverhead,
+	}
 }
 
 // checkOCSP asks the responder at uri about cert. The response must be
@@ -747,14 +814,32 @@ func (c *X509RevocationChecker) checkOCSP(ctx context.Context, uri string, cert,
 		return "", err
 	}
 	now := c.now()
-	resp, err := ocsp.ParseResponseForCert(der, cert, issuer)
+	// With no issuer, x/crypto selects the single response by serial and,
+	// when a certificate is embedded, verifies the response under its key;
+	// the issuer checks are done here. (Given the issuer it requires an
+	// embedded issuer certificate to verify under its own key, which only
+	// a self-signed one does.)
+	resp, err := ocsp.ParseResponseForCert(der, cert, nil)
 	if err != nil {
 		return "", fmt.Errorf("response: %w", err)
 	}
-	if resp.Certificate != nil && !resp.Certificate.Equal(issuer) {
-		// RFC 6960 4.2.2.2: a delegated responder is authorised by the
-		// issuer with id-kp-OCSPSigning; any other certificate the issuer
-		// signed may not answer for its siblings.
+	if err := ocspCertIDMatches(der, cert, issuer, resp.IssuerHash); err != nil {
+		return "", err
+	}
+	switch {
+	case resp.Certificate == nil:
+		if err := resp.CheckSignatureFrom(issuer); err != nil {
+			return "", fmt.Errorf("response: not signed by the issuer: %w", err)
+		}
+	case resp.Certificate.Equal(issuer):
+		// Signed by the issuer, which embedded its own certificate.
+	default:
+		// RFC 6960 4.2.2.2: a delegated responder is a certificate the
+		// issuer signed with id-kp-OCSPSigning; any other certificate the
+		// issuer signed may not answer for its siblings.
+		if err := issuer.CheckSignature(resp.Certificate.SignatureAlgorithm, resp.Certificate.RawTBSCertificate, resp.Certificate.Signature); err != nil {
+			return "", fmt.Errorf("the responder certificate is not signed by the issuer: %w", err)
+		}
 		if !hasExtKeyUsage(resp.Certificate, x509.ExtKeyUsageOCSPSigning) {
 			return "", errors.New("the delegated responder certificate is not authorised for OCSP signing")
 		}
@@ -774,6 +859,73 @@ func (c *X509RevocationChecker) checkOCSP(ctx context.Context, uri string, cert,
 	default:
 		return "", errors.New("the responder does not know the certificate")
 	}
+}
+
+// The ASN.1 of an OCSP response down to the CertIDs (RFC 6960 4.2.1), for
+// ocspCertIDMatches: x/crypto does not expose a response's issuer hashes.
+// encoding/asn1 ignores the trailing members of a SEQUENCE these leave out.
+type ocspCertID struct {
+	HashAlgorithm pkix.AlgorithmIdentifier
+	NameHash      []byte
+	IssuerKeyHash []byte
+	SerialNumber  *big.Int
+}
+
+type ocspSingleResponse struct {
+	CertID ocspCertID
+}
+
+type ocspResponseData struct {
+	Raw            asn1.RawContent
+	Version        int `asn1:"optional,default:0,explicit,tag:0"`
+	RawResponderID asn1.RawValue
+	ProducedAt     time.Time `asn1:"generalized"`
+	Responses      []ocspSingleResponse
+}
+
+type ocspBasicResponse struct {
+	TBSResponseData ocspResponseData
+}
+
+type ocspResponseASN1 struct {
+	Status   asn1.Enumerated
+	Response struct {
+		ResponseType asn1.ObjectIdentifier
+		Response     []byte
+	} `asn1:"explicit,tag:0,optional"`
+}
+
+// ocspCertIDMatches checks that the single response x/crypto selected for
+// cert (the first with cert's serial) names issuer: x/crypto matches on the
+// serial alone, so a responder shared by several CAs could otherwise answer
+// for another issuer's certificate with the same serial.
+func ocspCertIDMatches(der []byte, cert, issuer *x509.Certificate, hash crypto.Hash) error {
+	var outer ocspResponseASN1
+	if _, err := asn1.Unmarshal(der, &outer); err != nil {
+		return fmt.Errorf("response: %w", err)
+	}
+	var basic ocspBasicResponse
+	if _, err := asn1.Unmarshal(outer.Response.Response, &basic); err != nil {
+		return fmt.Errorf("response: %w", err)
+	}
+	want, err := ocsp.CreateRequest(cert, issuer, &ocsp.RequestOptions{Hash: hash})
+	if err != nil {
+		return fmt.Errorf("response: issuer hash: %w", err)
+	}
+	expected, err := ocsp.ParseRequest(want)
+	if err != nil {
+		return fmt.Errorf("response: issuer hash: %w", err)
+	}
+	for _, r := range basic.TBSResponseData.Responses {
+		if r.CertID.SerialNumber == nil || r.CertID.SerialNumber.Cmp(cert.SerialNumber) != 0 {
+			continue
+		}
+		if !bytes.Equal(r.CertID.NameHash, expected.IssuerNameHash) || !bytes.Equal(r.CertID.IssuerKeyHash, expected.IssuerKeyHash) {
+			return errors.New("the response is about another issuer's certificate")
+		}
+		return nil
+	}
+	return errors.New("the response does not name the certificate")
 }
 
 func hasExtKeyUsage(cert *x509.Certificate, want x509.ExtKeyUsage) bool {
@@ -800,7 +952,7 @@ func (c *X509RevocationChecker) ocspResponse(ctx context.Context, uri string, re
 	}
 	ch := c.group.DoChan("ocsp "+key, func() (interface{}, error) {
 		der, err := c.post(context.WithoutCancel(ctx), uri, reqDER)
-		e := &cachedOCSP{der: der, err: err, expires: now.Add(failedRevocationCacheTTL)}
+		e := &cachedOCSP{der: der, err: err, expires: now.Add(failedRevocationCacheTTL), size: int64(len(key) + len(der))}
 		if err == nil {
 			if r, perr := ocsp.ParseResponse(der, nil); perr == nil && r.NextUpdate.After(now) {
 				e.expires = now.Add(maxRevocationCacheTTL)
@@ -810,14 +962,7 @@ func (c *X509RevocationChecker) ocspResponse(ctx context.Context, uri string, re
 			}
 		}
 		c.mu.Lock()
-		if len(c.ocsps) >= maxRevocationCacheEntries {
-			for k, old := range c.ocsps {
-				if !now.Before(old.expires) || len(c.ocsps) >= maxRevocationCacheEntries {
-					delete(c.ocsps, k)
-				}
-			}
-		}
-		c.ocsps[key] = e
+		c.storeOCSP(key, e)
 		c.mu.Unlock()
 		return e, nil
 	})
@@ -849,6 +994,12 @@ func (c *X509RevocationChecker) post(ctx context.Context, uri string, body []byt
 }
 
 func (c *X509RevocationChecker) do(req *http.Request, limit int64) ([]byte, error) {
+	select {
+	case c.fetches <- struct{}{}:
+		defer func() { <-c.fetches }()
+	case <-req.Context().Done():
+		return nil, req.Context().Err()
+	}
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, err

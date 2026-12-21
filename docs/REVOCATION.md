@@ -49,13 +49,15 @@ A CRL that meets those conditions and lists the certificate means revoked,
 even if the CRL is out of date. A CRL that does not list the certificate
 means good only if it is current, that is, before its `nextUpdate`.
 
-An OCSP response gives an answer only when it is signed by the issuer, or by
-a responder certificate the issuer signed with the `id-kp-OCSPSigning`
+An OCSP response gives an answer only when it names the certificate's
+issuer (both issuer hashes of its CertID match) and is signed by the issuer,
+or by a responder certificate the issuer signed with the `id-kp-OCSPSigning`
 extended key usage and that is valid now. A "good" answer must also be
 current; a "revoked" answer counts whenever it was signed.
 
 CRLs and OCSP responses are cached until their `nextUpdate`, and never for
-more than an hour. A failed fetch is cached for a minute.
+more than an hour. A failed fetch is cached for a minute. The caches hold at
+most 128 MiB together, and at most four fetches run at once.
 
 The status is **undetermined** in these cases:
 
