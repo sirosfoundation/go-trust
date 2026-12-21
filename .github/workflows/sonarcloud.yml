@@ -15,10 +15,14 @@ jobs:
   sonarcloud:
     name: SonarCloud Scan
     runs-on: ubuntu-latest
-    # Skip on fork PRs: GitHub does not pass secrets (including SONAR_TOKEN) to
-    # pull_request workflows triggered from forks. Analysis still runs on push to
-    # main and on PRs opened from within the same repository.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # Skip on fork PRs and Dependabot PRs: GitHub passes neither of them the
+    # Actions secrets (including SONAR_TOKEN), so the scan cannot authenticate.
+    # Analysis still runs on push to main, so a Dependabot change is scanned
+    # once merged, and on PRs opened from within the same repository.
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.user.login != 'dependabot[bot]')
     env:
       # See go.yml's build job for why this is needed.
       GOEXPERIMENT: jsonv2
