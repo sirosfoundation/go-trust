@@ -6,6 +6,8 @@ import (
 
 	"github.com/sirosfoundation/go-trust/pkg/authzen"
 	"github.com/sirosfoundation/go-trust/pkg/registry"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // A policy's whitelist lists replace the action mapping (#309).
@@ -84,4 +86,33 @@ func TestWhitelistConfig_ListNames(t *testing.T) {
 	if len(got) != 3 || !got["a"] || !got["issuers"] || !got["trusted_subjects"] || got["verifiers"] {
 		t.Fatalf("ListNames = %v", got)
 	}
+}
+
+// Every list a policy names that the subject is on counts for key binding,
+// whatever the list order (#311 review): here the first list grants
+// membership only, the second binds the key through a prefix JWKS URL.
+func TestWhitelist_PolicyListsBindKeysFromEveryMatchingList(t *testing.T) {
+	keys := signerKeys(t)
+	srv := statusListServer(t, keys)
+	reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		Lists: map[string][]string{
+			"membership": {srv.URL + "/*"},
+			"bound":      {srv.URL + "/lists/*"},
+		},
+		JWKSURIs:  map[string]string{srv.URL + "/lists/*": srv.URL + "/.well-known/jwks.json"},
+		AllowHTTP: true,
+	}))
+	require.NoError(t, reg.Refresh(context.Background()))
+
+	req := statusListSignerReq(srv.URL+"/lists/3f9c", "jwk", keys[0].jwk)
+	req.Context = map[string]interface{}{registry.WhitelistListsContextKey: []string{"membership", "bound"}}
+	resp, err := reg.Evaluate(context.Background(), req)
+	require.NoError(t, err)
+	assert.True(t, resp.Decision, "%v", resp.Context.Reason)
+	assert.Equal(t, "membership,bound", resp.Context.Reason["matched_list"])
+
+	req.Context = map[string]interface{}{registry.WhitelistListsContextKey: []string{"membership"}}
+	resp, err = reg.Evaluate(context.Background(), req)
+	require.NoError(t, err)
+	assert.False(t, resp.Decision, "a list that does not bind the key does not bind it")
 }

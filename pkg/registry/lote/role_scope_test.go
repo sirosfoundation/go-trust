@@ -365,5 +365,16 @@ func TestRoleScope_PolicySchemeTypes(t *testing.T) {
 		}, types...))
 	}
 	assert.True(t, direct(etsi119602.LoTETypePIDProviders), "a directly listed entity of the policy's type")
+
+	// A policy can scope a request that names no action (#311 review).
+	assert.NotPanics(t, func() {
+		resp, err := reg.Evaluate(context.Background(), withPolicyTypes(&authzen.EvaluationRequest{
+			Subject:  authzen.Subject{Type: "key", ID: "urn:pid-provider:no"},
+			Resource: authzen.Resource{ID: "urn:pid-provider:no"},
+		}, etsi119602.LoTETypeWalletProviders))
+		require.NoError(t, err)
+		assert.False(t, resp.Decision)
+		assert.Contains(t, resp.Context.Reason["admin"], etsi119602.LoTETypeWalletProviders)
+	})
 	assert.False(t, direct(etsi119602.LoTETypeWalletProviders), "a directly listed entity of another type")
 }

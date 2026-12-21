@@ -839,16 +839,24 @@ func (r *WhitelistRegistry) Evaluate(ctx context.Context, req *authzen.Evaluatio
 	// Look up which list this action maps to
 	var matchedList string
 	var inWhitelist bool
+	// keyEntries are the list entries whose prefix-bound JWKS keys may bind
+	// the subject's key: the entries of every matching list.
+	var keyEntries []string
 
 	if policyLists := registry.PolicyStrings(req, registry.WhitelistListsContextKey); policyLists != nil {
 		// Lists set by the request's policy replace the action lookup and
-		// the trusted_subjects fallback.
+		// the trusted_subjects fallback. Every matching list counts, so list
+		// order does not decide which prefix keys can bind the subject.
+		var matched []string
 		for _, listName := range policyLists {
 			if entries, ok := r.resolvedLists[listName]; ok && r.matchesList(subjectID, entries) {
-				inWhitelist = true
-				matchedList = listName
-				break
+				matched = append(matched, listName)
+				keyEntries = append(keyEntries, entries...)
 			}
+		}
+		if len(matched) > 0 {
+			inWhitelist = true
+			matchedList = strings.Join(matched, ",")
 		}
 		if !inWhitelist {
 			return r.deny(subjectID, fmt.Sprintf("subject not on the policy's whitelist lists %v", policyLists))
@@ -876,6 +884,7 @@ func (r *WhitelistRegistry) Evaluate(ctx context.Context, req *authzen.Evaluatio
 		if !inWhitelist {
 			return r.deny(subjectID, fmt.Sprintf("subject not in whitelist for action '%s'", role))
 		}
+		keyEntries = r.resolvedLists[matchedList]
 	}
 
 	// If this is a resolution-only request (no key provided), allow based on whitelist membership
@@ -899,7 +908,7 @@ func (r *WhitelistRegistry) Evaluate(ctx context.Context, req *authzen.Evaluatio
 	// are unavailable, prefix keys do not stand in for them.
 	if len(allowedKeys) == 0 && !bound {
 		var prefixBound bool
-		allowedKeys, prefixPending, prefixBound = r.prefixKeys(subjectID, r.resolvedLists[matchedList])
+		allowedKeys, prefixPending, prefixBound = r.prefixKeys(subjectID, keyEntries)
 		bound = bound || prefixBound
 	}
 	if len(allowedKeys) == 0 {

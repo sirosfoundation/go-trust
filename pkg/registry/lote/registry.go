@@ -385,8 +385,14 @@ func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest)
 		}
 	}
 	if len(variants) > 0 && len(candidates) == 0 {
+		// A policy can scope a request that names no action, so describe the
+		// role by the types it allows when there is no action name.
+		role := fmt.Sprintf("%v", roleTypes)
+		if req.Action != nil && req.Action.Name != "" {
+			role = fmt.Sprintf("%q", req.Action.Name)
+		}
 		reason := map[string]interface{}{
-			"admin": fmt.Sprintf("entity %q is not listed in a LoTE type permitted for role %q", subjectID, req.Action.Name),
+			"admin": fmt.Sprintf("entity %q is not listed in a LoTE type permitted for role %s", subjectID, role),
 		}
 		addCredentialTypesToReason(reason, credentialTypes)
 		return &authzen.EvaluationResponse{Decision: false, Context: &authzen.EvaluationResponseContext{Reason: reason}}, nil
