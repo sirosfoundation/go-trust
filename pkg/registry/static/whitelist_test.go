@@ -2236,7 +2236,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 	certB64 := base64.StdEncoding.EncodeToString(cert.Raw)
 
 	t.Run("disabled_by_default_denies_non_jwks_entity", func(t *testing.T) {
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:   map[string][]string{"verifiers": {"x509_san_dns:verifier.example.com"}},
 			Actions: map[string]string{"credential-verifier": "verifiers"},
 		}))
@@ -2274,7 +2274,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 		// binding check exists to close: without it, ANY certificate the
 		// caller holds - chaining to any public CA, for any domain - would
 		// have been accepted for this claimed identity.
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                map[string][]string{"verifiers": {"x509_san_dns:verifier.example.com"}},
 			Actions:              map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA: true,
@@ -2309,7 +2309,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 		// chain validation, proving both checks run in the right order.
 		leafCert, _ := generateCASignedLeafCert(t)
 
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                map[string][]string{"verifiers": {"x509_san_dns:verifier.example.com"}},
 			Actions:              map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA: true,
@@ -2357,7 +2357,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 		digest := sha256.Sum256(leafCert.Raw)
 		hashHex := hex.EncodeToString(digest[:])
 
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                map[string][]string{"verifiers": {"x509_hash:" + hashHex}},
 			Actions:              map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA: true,
@@ -2393,7 +2393,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 		// x509_hash entity whose claimed hash does NOT match the presented
 		// certificate's actual digest must be denied on the binding check,
 		// never reaching (and so never benefiting from) chain validation.
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                map[string][]string{"verifiers": {"x509_hash:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}},
 			Actions:              map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA: true,
@@ -2426,7 +2426,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 		// outright rather than falling back to chain-validity-only trust -
 		// there's no defined way to verify such an identity is bound to a
 		// presented x5c chain at all.
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                map[string][]string{"verifiers": {"did:web:verifier.example.com"}},
 			Actions:              map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA: true,
@@ -2454,7 +2454,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 	})
 
 	t.Run("still_gated_by_whitelist_membership", func(t *testing.T) {
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                map[string][]string{"verifiers": {"x509_san_dns:verifier.example.com"}},
 			Actions:              map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA: true,
@@ -2489,7 +2489,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 		// A normal https:// entity whose JWKS fetch genuinely failed must
 		// still be denied outright - TrustX509ViaSystemCA only applies to
 		// entities that were never JWKS-fetchable to begin with.
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                map[string][]string{"verifiers": {"https://unreachable.invalid.example"}},
 			Actions:              map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA: true,
@@ -2533,7 +2533,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 		customPool := x509.NewCertPool()
 		customPool.AddCert(caCert)
 
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                map[string][]string{"verifiers": {"x509_san_dns:verifier.example.com"}},
 			Actions:              map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA: true,
@@ -2588,7 +2588,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 		customPool := x509.NewCertPool()
 		customPool.AddCert(rootCert)
 
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                map[string][]string{"verifiers": {"x509_san_dns:verifier.example.com"}},
 			Actions:              map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA: true,
@@ -2631,7 +2631,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 		leafCert, caCert := generateCASignedLeafCert(t)
 		caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caCert.Raw})
 
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                  map[string][]string{"verifiers": {"x509_san_dns:verifier.example.com"}},
 			Actions:                map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA:   true,
@@ -2676,7 +2676,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 		// must also set for AdditionalTrustedRoots to work with such roots.
 		t.Setenv("GODEBUG", "x509negativeserial=1")
 
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                  map[string][]string{"verifiers": {"x509_san_dns:verifier.multipaz.org"}},
 			Actions:                map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA:   true,
@@ -2702,7 +2702,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 		// without CryptoExt wired up denied every other whitelisted
 		// verifier too (verifier.multipaz.org included), not just Geneva -
 		// AppendCertsFromPEM fails the whole pool on one bad cert.
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                  map[string][]string{"verifiers": {"x509_san_dns:geneva2026.mdoc.online"}},
 			Actions:                map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA:   true,
@@ -2722,7 +2722,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 	t.Run("additional_trusted_root_with_brainpool_curve_succeeds_with_cryptoext", func(t *testing.T) {
 		cryptoExt := gocryptoutil.New()
 		brainpool.Register(cryptoExt)
-		reg := NewWhitelistRegistry(
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff),
 			WithWhitelistConfig(WhitelistConfig{
 				Lists:                  map[string][]string{"verifiers": {"x509_san_dns:geneva2026.mdoc.online"}},
 				Actions:                map[string]string{"credential-verifier": "verifiers"},
@@ -2760,7 +2760,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 		// fix.
 		cryptoExt := gocryptoutil.New()
 		brainpool.Register(cryptoExt)
-		reg := NewWhitelistRegistry(
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff),
 			WithWhitelistConfig(WhitelistConfig{
 				Lists:                  map[string][]string{"verifiers": {"x509_san_dns:geneva2026.mdoc.online"}},
 				Actions:                map[string]string{"credential-verifier": "verifiers"},
@@ -2788,7 +2788,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 	})
 
 	t.Run("malformed_additional_trusted_root_denies_with_pool_error", func(t *testing.T) {
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                  map[string][]string{"verifiers": {"x509_san_dns:verifier.example.com"}},
 			Actions:                map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA:   true,
@@ -2819,7 +2819,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 	})
 
 	t.Run("malformed_x5c_denies_with_parse_error", func(t *testing.T) {
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                map[string][]string{"verifiers": {"x509_san_dns:verifier.example.com"}},
 			Actions:              map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA: true,
@@ -2851,7 +2851,7 @@ func TestWhitelistRegistry_TrustX509ViaSystemCA(t *testing.T) {
 		// platform) by pre-seeding the once-loaded state directly, since
 		// x509.SystemCertPool() can't be made to fail on demand in this test
 		// environment.
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                map[string][]string{"verifiers": {"x509_san_dns:verifier.example.com"}},
 			Actions:              map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA: true,

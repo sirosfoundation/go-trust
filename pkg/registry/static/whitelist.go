@@ -63,6 +63,7 @@ type fetchFailure struct {
 type WhitelistRegistry struct {
 	name        string
 	description string
+	revocation  registry.RevocationSettings
 
 	mu     sync.RWMutex
 	config WhitelistConfig
@@ -354,6 +355,15 @@ func WithRefreshInterval(interval time.Duration) WhitelistOption {
 func WithWhitelistCryptoExt(ext *gocryptoutil.Extensions) WhitelistOption {
 	return func(r *WhitelistRegistry) {
 		r.cryptoExt = ext
+	}
+}
+
+// WithWhitelistRevocation sets how the certificates on a chain validated to
+// the system or additional trusted roots are checked for revocation. Without
+// this option the check runs in fail mode.
+func WithWhitelistRevocation(s registry.RevocationSettings) WhitelistOption {
+	return func(r *WhitelistRegistry) {
+		r.revocation = s
 	}
 }
 
@@ -882,7 +892,7 @@ func (r *WhitelistRegistry) Evaluate(ctx context.Context, req *authzen.Evaluatio
 		// A subject with keys bound through jwks_uris is decided by those
 		// keys only, never by the certificate pool.
 		if r.config.TrustX509ViaSystemCA && !bound && isCertificateArrayResourceType(req.Resource.Type) && !isHTTPScheme(originalSubjectID) {
-			return r.evaluateViaSystemCA(subjectID, originalSubjectID, role, matchedList, req)
+			return r.evaluateViaSystemCA(ctx, subjectID, originalSubjectID, role, matchedList, req)
 		}
 		if msg, pending := r.keysPending(normSubjectID); pending {
 			// The entity's keys could not be loaded (yet): a failure to
@@ -1028,7 +1038,7 @@ func (r *WhitelistRegistry) loadSystemCertPool() (*x509.CertPool, error) {
 // followed by full chain validation against the OS root CA pool (a SAN
 // claim alone is forgeable); for x509_hash the binding check alone is
 // treated as sufficient (see allowViaPinnedHash).
-func (r *WhitelistRegistry) evaluateViaSystemCA(subjectID, originalSubjectID, role, matchedList string, req *authzen.EvaluationRequest) (*authzen.EvaluationResponse, error) {
+func (r *WhitelistRegistry) evaluateViaSystemCA(ctx context.Context, subjectID, originalSubjectID, role, matchedList string, req *authzen.EvaluationRequest) (*authzen.EvaluationResponse, error) {
 	pool, err := r.loadSystemCertPool()
 	if err != nil {
 		return r.deny(subjectID, fmt.Sprintf("system CA pool unavailable: %s", err))
@@ -1136,7 +1146,7 @@ func (r *WhitelistRegistry) evaluateViaSystemCA(subjectID, originalSubjectID, ro
 	// client_id (VerifyLeafBinding above), so the certificate's content is
 	// authenticated: every enabled verifier identifier may be derived.
 	registry.AddVerifierIDs(resp, req, registry.DeriveCertVerifierIDs(req, certs[0], true))
-	return resp, nil
+	return registry.ApplyRevocation(resp, r.name, r.checkRevocation(ctx, chains)), nil
 }
 
 // verifyChainWithCryptoExt validates a certificate chain from leaf to one of
@@ -2188,3 +2198,13 @@ func (r *WhitelistRegistry) RemoveVerifier(verifier string) {
 
 // Compile-time check that WhitelistRegistry implements TrustRegistry
 var _ registry.TrustRegistry = (*WhitelistRegistry)(nil)
+
+// checkRevocation runs CheckPathRevocation with r.mu released: the check
+// may fetch CRLs and OCSP responses, and a read lock held through it would
+// stall a refresh and, behind the waiting refresh, every other evaluation. Callers hold r.mu.RLock, which is held again on return.
+func (r *WhitelistRegistry) checkRevocation(ctx context.Context, chains [][]*x509.Certificate) registry.PathRevocation {
+	settings := r.revocation
+	r.mu.RUnlock()
+	defer r.mu.RLock()
+	return registry.CheckPathRevocation(ctx, settings, chains)
+}

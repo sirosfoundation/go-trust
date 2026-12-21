@@ -220,7 +220,7 @@ func TestWhitelist_SystemCA_VerifierIDs(t *testing.T) {
 	rp := newVIDLeaf(t, []string{"verifier.example.com"}, nil, "VATSE-556000000101")
 
 	newReg := func(entry string) *WhitelistRegistry {
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                map[string][]string{"verifiers": {entry}},
 			Actions:              map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA: true,
@@ -277,7 +277,7 @@ func TestWhitelist_SystemCA_VerifierIDs(t *testing.T) {
 		assert.Empty(t, idMap(resp))
 	})
 	t.Run("x509_hash pinned: no identifier type exists, none emitted", func(t *testing.T) {
-		reg := NewWhitelistRegistry(WithWhitelistConfig(WhitelistConfig{
+		reg := NewWhitelistRegistry(WithWhitelistRevocation(revocationOff), WithWhitelistConfig(WhitelistConfig{
 			Lists:                map[string][]string{"verifiers": {"*"}},
 			Actions:              map[string]string{"credential-verifier": "verifiers"},
 			TrustX509ViaSystemCA: true,
@@ -294,7 +294,7 @@ func TestWhitelist_SystemCA_VerifierIDs(t *testing.T) {
 func TestSystemCertPool_VerifierIDs(t *testing.T) {
 	rp := newVIDLeaf(t, []string{"verifier.example.com"}, nil, "VATSE-556000000101")
 	newReg := func(trust bool) *SystemCertPoolRegistry {
-		reg, err := NewSystemCertPoolRegistry(SystemCertPoolConfig{})
+		reg, err := NewSystemCertPoolRegistry(SystemCertPoolConfig{Revocation: revocationOff})
 		require.NoError(t, err)
 		pool := x509.NewCertPool()
 		if trust {

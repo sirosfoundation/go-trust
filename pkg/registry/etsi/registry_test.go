@@ -641,6 +641,7 @@ func TestTSLRegistry_Evaluate_X5CIntermediateChain(t *testing.T) {
 
 	// Create registry with only Root CA as trust anchor
 	reg, err := NewTSLRegistry(TSLConfig{
+		Revocation: revocationOff,
 		Name:       "intermediate-chain-test",
 		CertBundle: certPath,
 	})
@@ -2414,6 +2415,7 @@ func TestTSLRegistry_Evaluate_X5C_ClientAuthOnlyEKU(t *testing.T) {
 	caB64 := base64.StdEncoding.EncodeToString(caDER)
 
 	reg, err := NewTSLRegistry(TSLConfig{
+		Revocation: revocationOff,
 		Name:       "clientauth-eku-test",
 		CertBundle: certPath,
 	})

@@ -86,7 +86,7 @@ func TestNew_Basic(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", testLoTE())
 
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 	assert.True(t, reg.Healthy())
 
@@ -103,7 +103,7 @@ func TestNew_NoSources(t *testing.T) {
 }
 
 func TestNew_BadSource(t *testing.T) {
-	_, err := New(Config{Sources: []string{"/nonexistent/path.json"}})
+	_, err := New(Config{Revocation: revocationOff, Sources: []string{"/nonexistent/path.json"}})
 	assert.Error(t, err)
 }
 
@@ -111,7 +111,7 @@ func TestEvaluate_GrantedEntity_JWKMatch(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", testLoTE())
 
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -177,7 +177,7 @@ func TestEvaluate_WithdrawnService(t *testing.T) {
 
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", lote)
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	// Entity IS in the list, so resolution-only should succeed
@@ -212,7 +212,7 @@ func TestEvaluate_UnknownEntity(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", testLoTE())
 
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -228,7 +228,7 @@ func TestEvaluate_ResolutionOnly(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", testLoTE())
 
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -244,7 +244,7 @@ func TestEvaluate_KeyMismatch(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", testLoTE())
 
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -271,7 +271,7 @@ func TestSupportedResourceTypes(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", testLoTE())
 
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	types := reg.SupportedResourceTypes()
@@ -283,7 +283,7 @@ func TestSupportsResolutionOnly(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", testLoTE())
 
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 	assert.True(t, reg.SupportsResolutionOnly())
 }
@@ -292,7 +292,7 @@ func TestRefresh(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", testLoTE())
 
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	// Update the file with an additional entity
@@ -322,7 +322,7 @@ func TestInfo_LastUpdated(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", testLoTE())
 
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	info := reg.Info()
@@ -347,7 +347,7 @@ func TestMultipleSources(t *testing.T) {
 	path1 := writeLoTE(t, dir, "se.json", lote1)
 	path2 := writeLoTE(t, dir, "no.json", lote2)
 
-	reg, err := New(Config{Sources: []string{path1, path2}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path1, path2}})
 	require.NoError(t, err)
 
 	for _, id := range []string{"https://se.example.com", "https://no.example.com"} {
@@ -460,7 +460,7 @@ func TestEvaluate_X5C_TrustAnchor_PathValidation(t *testing.T) {
 
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", lote)
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -486,7 +486,7 @@ func TestEvaluate_X5C_DirectMatch_SameCert(t *testing.T) {
 
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", lote)
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -513,7 +513,7 @@ func TestEvaluate_X5C_UntrustedChain(t *testing.T) {
 
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", lote)
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -534,7 +534,7 @@ func TestEvaluate_X5C_UntrustedChain(t *testing.T) {
 func TestEvaluate_X5C_JWKEntity_NoPathValidation(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", testLoTE())
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	caCert, _ := generateTestCA(t)
@@ -599,7 +599,7 @@ func TestExtractStringSlice_WrongType(t *testing.T) {
 func TestEvaluate_CredentialTypesInResponse(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", testLoTE())
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -630,7 +630,7 @@ func TestEvaluate_CredentialTypesInResponse(t *testing.T) {
 func TestEvaluate_NoCredentialTypesInContext(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", testLoTE())
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -669,7 +669,7 @@ func TestNew_XMLSource(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLoTEXML(t, dir, "lote.xml", testLoTE())
 
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 	assert.True(t, reg.Healthy())
 
@@ -685,7 +685,7 @@ func TestNew_XMLSource_JWKMatch(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLoTEXML(t, dir, "lote.xml", testLoTE())
 
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -716,7 +716,7 @@ func TestNew_MixedJSONAndXMLSources(t *testing.T) {
 	jsonPath := writeLoTE(t, dir, "se.json", lote1)
 	xmlPath := writeLoTEXML(t, dir, "no.xml", lote2)
 
-	reg, err := New(Config{Sources: []string{jsonPath, xmlPath}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{jsonPath, xmlPath}})
 	require.NoError(t, err)
 
 	for _, id := range []string{"https://se.example.com", "https://no.example.com"} {
@@ -777,7 +777,7 @@ func TestNew_LoTLSource(t *testing.T) {
 	}
 	lotlPath := writeLoTL(t, dir, "eu-lotl.json", lotl)
 
-	reg, err := New(Config{LoTLSources: []string{lotlPath}})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{lotlPath}})
 	require.NoError(t, err)
 	assert.True(t, reg.Healthy())
 
@@ -816,6 +816,7 @@ func TestNew_LoTLAndDirectSources(t *testing.T) {
 	lotlPath := writeLoTL(t, dir, "lotl.json", lotl)
 
 	reg, err := New(Config{
+		Revocation:  revocationOff,
 		Sources:     []string{directPath},
 		LoTLSources: []string{lotlPath},
 	})
@@ -867,7 +868,7 @@ func TestNew_NestedLoTL(t *testing.T) {
 	}
 	outerPath := writeLoTL(t, dir, "outer-lotl.json", outerLoTL)
 
-	reg, err := New(Config{LoTLSources: []string{outerPath}})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{outerPath}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -915,6 +916,7 @@ func TestNew_LoTLDepthLimit(t *testing.T) {
 	depth2Path := writeLoTL(t, dir, "depth2.json", depth2)
 
 	reg, err := New(Config{
+		Revocation:          revocationOff,
 		LoTLSources:         []string{depth2Path},
 		MaxDereferenceDepth: 1,
 	})
@@ -947,7 +949,7 @@ func TestNew_LoTLWithEmptyPointer(t *testing.T) {
 	}
 	lotlPath := writeLoTL(t, dir, "lotl.json", lotl)
 
-	reg, err := New(Config{LoTLSources: []string{lotlPath}})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{lotlPath}})
 	require.NoError(t, err)
 	assert.True(t, reg.Healthy())
 }
@@ -973,7 +975,7 @@ func TestNew_LoTLOnlyNoDirectSources(t *testing.T) {
 	}
 	lotlPath := writeLoTL(t, dir, "lotl.json", lotl)
 
-	reg, err := New(Config{LoTLSources: []string{lotlPath}})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{lotlPath}})
 	require.NoError(t, err)
 	assert.True(t, reg.Healthy())
 
@@ -1027,7 +1029,7 @@ func TestNew_LoTLCycleDetection(t *testing.T) {
 	require.NoError(t, os.WriteFile(lotlAPath, dataA, 0644))
 	require.NoError(t, os.WriteFile(lotlBPath, dataB, 0644))
 
-	reg, err := New(Config{LoTLSources: []string{lotlAPath}})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{lotlAPath}})
 	require.NoError(t, err)
 	assert.True(t, reg.Healthy())
 
@@ -1149,8 +1151,9 @@ func TestEvaluate_X5C_CAAnchored_SubjectIDNotListed(t *testing.T) {
 	path := writeLoTE(t, t.TempDir(), "lote.json", lote)
 
 	reg, err := New(Config{
-		Name:    "ca-anchored-test",
-		Sources: []string{path},
+		Revocation: revocationOff,
+		Name:       "ca-anchored-test",
+		Sources:    []string{path},
 	})
 	require.NoError(t, err)
 
@@ -1211,7 +1214,7 @@ func TestEvaluate_X5C_CAAnchored_ClientIDSchemeBindingMismatch(t *testing.T) {
 	lote := minimalLoTE("SE", x509Entity(caEntityID, caCert))
 	path := writeLoTE(t, t.TempDir(), "lote.json", lote)
 
-	reg, err := New(Config{Name: "ca-anchored-binding-test", Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Name: "ca-anchored-binding-test", Sources: []string{path}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -1256,7 +1259,7 @@ func TestEvaluate_X5C_CAAnchored_ClientIDSchemeBindingSuccess(t *testing.T) {
 	lote := minimalLoTE("SE", x509Entity(caEntityID, caCert))
 	path := writeLoTE(t, t.TempDir(), "lote.json", lote)
 
-	reg, err := New(Config{Name: "ca-anchored-binding-ok-test", Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Name: "ca-anchored-binding-ok-test", Sources: []string{path}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -1287,8 +1290,9 @@ func TestEvaluate_X5C_CAAnchored_UntrustedLeafRejected(t *testing.T) {
 	path := writeLoTE(t, t.TempDir(), "lote.json", lote)
 
 	reg, err := New(Config{
-		Name:    "ca-anchored-reject-test",
-		Sources: []string{path},
+		Revocation: revocationOff,
+		Name:       "ca-anchored-reject-test",
+		Sources:    []string{path},
 	})
 	require.NoError(t, err)
 
@@ -1309,8 +1313,9 @@ func TestRegistry_SetProfiles(t *testing.T) {
 	path := writeLoTE(t, t.TempDir(), "lote.json", lote)
 
 	reg, err := New(Config{
-		Name:    "set-profiles-test",
-		Sources: []string{path},
+		Revocation: revocationOff,
+		Name:       "set-profiles-test",
+		Sources:    []string{path},
 	})
 	require.NoError(t, err)
 
@@ -1357,7 +1362,7 @@ func TestEvaluate_PubEAA_NotifiedService(t *testing.T) {
 
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", lote)
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	// Resolution-only should succeed for notified Pub-EAA entity
@@ -1407,7 +1412,7 @@ func TestEvaluate_PubEAA_NoNotifiedService(t *testing.T) {
 
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", lote)
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	// Resolution-only should FAIL for Pub-EAA entity without notified status
@@ -1460,7 +1465,7 @@ func TestEvaluate_PubEAA_WithdrawnOnlyService(t *testing.T) {
 
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", lote)
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	// Resolution-only should FAIL for Pub-EAA entity with only withdrawn services
@@ -1560,7 +1565,7 @@ func TestEvaluate_PubEAA_WithdrawnErrorReason(t *testing.T) {
 	entityID := "https://pubeaa-withdrawn-reason.example.com"
 	lote := minimalPubEAALoTE("SE", pubEAAEntity(entityID, pubEAAStatusWithdrawn))
 	path := writeLoTE(t, t.TempDir(), "lote.json", lote)
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -1597,7 +1602,7 @@ func TestEvaluate_PubEAA_X5C_NotifiedService(t *testing.T) {
 	}
 	lote := minimalPubEAALoTE("SE", ent)
 	path := writeLoTE(t, t.TempDir(), "lote.json", lote)
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	// Direct subject match — x5c key validation against the CA pool.
@@ -1640,7 +1645,7 @@ func TestEvaluate_PubEAA_X5C_WithdrawnService(t *testing.T) {
 	}
 	lote := minimalPubEAALoTE("SE", ent)
 	path := writeLoTE(t, t.TempDir(), "lote.json", lote)
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -1683,7 +1688,7 @@ func TestEvaluate_PubEAA_CAAnchored_WithdrawnCABlocked(t *testing.T) {
 	}
 	lote := minimalPubEAALoTE("SE", ent)
 	path := writeLoTE(t, t.TempDir(), "lote.json", lote)
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	// Subject is "rp.example.com" — NOT listed in the LoTE, so the CA-anchored
@@ -1712,7 +1717,7 @@ func TestBuildIndex_SchemeTypePropagation(t *testing.T) {
 	lote := minimalPubEAALoTE("SE", pubEAAEntity(entityID, pubEAAStatusNotified))
 	path := writeLoTE(t, t.TempDir(), "lote.json", lote)
 
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	reg.mu.RLock()
@@ -1775,7 +1780,7 @@ func TestEvaluate_PubEAA_MixedServices_OnlyNotifiedKeyAccepted(t *testing.T) {
 	}
 	lote := minimalPubEAALoTE("SE", ent)
 	path := writeLoTE(t, t.TempDir(), "lote.json", lote)
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	makeReq := func(key map[string]any) *authzen.EvaluationRequest {
@@ -1880,6 +1885,7 @@ func TestEvaluate_X5C_CAAnchored_WithWRPRC(t *testing.T) {
 	registrarLote.ListAndSchemeInformation.LoTEType = "https://registry.example/schemes/registrar"
 	dir := t.TempDir()
 	reg, err := New(Config{
+		Revocation:       revocationOff,
 		Name:             "ca-wrprc-test",
 		Sources:          []string{writeLoTE(t, dir, "access.json", accessLote), writeLoTE(t, dir, "registrar.json", registrarLote)},
 		WRPRCSchemeTypes: []string{"https://registry.example/schemes/registrar"},
@@ -1985,6 +1991,7 @@ func TestEvaluate_X5C_CAAnchored_WithTamperedWRPRC(t *testing.T) {
 	registrarLote.ListAndSchemeInformation.LoTEType = "https://registry.example/schemes/registrar"
 	dir := t.TempDir()
 	reg, err := New(Config{
+		Revocation:       revocationOff,
 		Name:             "tampered-wrprc-test",
 		Sources:          []string{writeLoTE(t, dir, "access.json", accessLote), writeLoTE(t, dir, "registrar.json", registrarLote)},
 		WRPRCSchemeTypes: []string{"https://registry.example/schemes/registrar"},
@@ -2054,6 +2061,7 @@ func TestEvaluate_X5C_WRPRCSignedByNonRegistrarDenies(t *testing.T) {
 	accessLote.ListAndSchemeInformation.LoTEType = "https://registry.example/schemes/access-ca"
 	dir := t.TempDir()
 	reg, err := New(Config{
+		Revocation:       revocationOff,
 		Name:             "non-registrar-test",
 		Sources:          []string{writeLoTE(t, dir, "access.json", accessLote)},
 		WRPRCSchemeTypes: []string{"https://registry.example/schemes/registrar"},
@@ -2114,6 +2122,7 @@ func TestEvaluate_X5C_DirectKeyWithWRPRC(t *testing.T) {
 	registrarLote.ListAndSchemeInformation.LoTEType = "https://registry.example/schemes/registrar"
 	dir := t.TempDir()
 	reg, err := New(Config{
+		Revocation:       revocationOff,
 		Name:             "direct-key-wrprc-test",
 		Sources:          []string{writeLoTE(t, dir, "direct.json", directLote), writeLoTE(t, dir, "registrar.json", registrarLote)},
 		WRPRCSchemeTypes: []string{"https://registry.example/schemes/registrar"},
@@ -2210,6 +2219,7 @@ func TestEvaluate_X5C_DirectKeyForgedIdentityDenies(t *testing.T) {
 	registrarLote.ListAndSchemeInformation.LoTEType = "https://registry.example/schemes/registrar"
 	dir := t.TempDir()
 	reg, err := New(Config{
+		Revocation:       revocationOff,
 		Name:             "forged-identity-test",
 		Sources:          []string{writeLoTE(t, dir, "direct.json", directLote), writeLoTE(t, dir, "registrar.json", registrarLote)},
 		WRPRCSchemeTypes: []string{"https://registry.example/schemes/registrar"},
@@ -2265,6 +2275,7 @@ func TestEvaluate_X5C_DirectKeyMalformedChainDenies(t *testing.T) {
 	registrarLote.ListAndSchemeInformation.LoTEType = "https://registry.example/schemes/registrar"
 	dir := t.TempDir()
 	reg, err := New(Config{
+		Revocation:       revocationOff,
 		Name:             "malformed-chain-test",
 		Sources:          []string{writeLoTE(t, dir, "direct.json", directLote), writeLoTE(t, dir, "registrar.json", registrarLote)},
 		WRPRCSchemeTypes: []string{"https://registry.example/schemes/registrar"},
@@ -2315,7 +2326,7 @@ func TestEvaluate_ResponseCarriesDisplayName(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLoTE(t, dir, "lote.json", testLoTE())
 
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 
 	resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{

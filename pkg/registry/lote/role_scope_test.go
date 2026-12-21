@@ -46,7 +46,7 @@ func roleRequest(leaf, role string) *authzen.EvaluationRequest {
 }
 
 func TestRoleScope_CAChain(t *testing.T) {
-	cfg := Config{RoleSchemeTypes: map[string][]string{
+	cfg := Config{Revocation: revocationOff, RoleSchemeTypes: map[string][]string{
 		"http://ec.europa.eu/NS/wallet-provider": {etsi119602.LoTETypeWalletProviders},
 		"http://ec.europa.eu/NS/pid-provider":    {etsi119602.LoTETypePIDProviders},
 	}}
@@ -73,7 +73,7 @@ func TestRoleScope_CAChain(t *testing.T) {
 }
 
 func TestRoleScope_RequireRole(t *testing.T) {
-	reg, leaf := roleScopedRegistry(t, Config{RequireRole: true})
+	reg, leaf := roleScopedRegistry(t, Config{Revocation: revocationOff, RequireRole: true})
 
 	resp, err := reg.Evaluate(context.Background(), roleRequest(leaf, ""))
 	require.NoError(t, err)
@@ -121,7 +121,7 @@ func TestRoleScope_SameIdentifierKeysStaySeparate(t *testing.T) {
 	pid := minimalLoTE("NL", x509Entity("urn:provider:nl", pidCA))
 	pid.ListAndSchemeInformation.LoTEType = etsi119602.LoTETypePIDProviders
 	dir := t.TempDir()
-	reg, err := New(Config{Sources: []string{writeLoTE(t, dir, "w.json", wallets), writeLoTE(t, dir, "p.json", pid)}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{writeLoTE(t, dir, "w.json", wallets), writeLoTE(t, dir, "p.json", pid)}})
 	require.NoError(t, err)
 
 	ask := func(ca *x509.Certificate, role string) bool {
@@ -148,7 +148,7 @@ func TestFreshness_ListLapsesAfterLoad(t *testing.T) {
 	l.ListAndSchemeInformation.NextUpdate = "2026-12-02T00:00:00Z"
 	path := writeLoTE(t, t.TempDir(), "l.json", l)
 
-	reg, err := New(Config{Sources: []string{path}, Now: func() time.Time { return now }})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}, Now: func() time.Time { return now }})
 	require.NoError(t, err)
 	req := &authzen.EvaluationRequest{
 		Subject:  authzen.Subject{Type: "key", ID: "urn:e"},
@@ -163,7 +163,7 @@ func TestFreshness_ListLapsesAfterLoad(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, resp.Decision, "lapsed list must not keep granting")
 
-	regStale, err := New(Config{Sources: []string{path}, AllowStale: true, Now: func() time.Time { return now }})
+	regStale, err := New(Config{Revocation: revocationOff, Sources: []string{path}, AllowStale: true, Now: func() time.Time { return now }})
 	require.NoError(t, err)
 	resp, err = regStale.Evaluate(context.Background(), req)
 	require.NoError(t, err)
@@ -188,7 +188,7 @@ func TestFreshness_LoTLLapseInvalidatesResolvedLists(t *testing.T) {
 	}
 	lotlPath := writeLoTL(t, dir, "lotl.json", lotl)
 
-	reg, err := New(Config{LoTLSources: []string{lotlPath}, Now: func() time.Time { return now }})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{lotlPath}, Now: func() time.Time { return now }})
 	require.NoError(t, err)
 	req := &authzen.EvaluationRequest{Subject: authzen.Subject{Type: "key", ID: "urn:e"}, Resource: authzen.Resource{ID: "urn:e"}}
 	resp, _ := reg.Evaluate(context.Background(), req)
@@ -229,7 +229,7 @@ func TestFreshness_LoTLLapseSparesIndependentTrust(t *testing.T) {
 	shortLoTL := mkLoTL("short-lotl.json", "2026-12-02T00:00:00Z", viaShort, viaBoth)
 	longLoTL := mkLoTL("long-lotl.json", "2099-01-01T00:00:00Z", viaBoth)
 
-	reg, err := New(Config{Sources: []string{direct}, LoTLSources: []string{shortLoTL, longLoTL}, Now: func() time.Time { return now }})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{direct}, LoTLSources: []string{shortLoTL, longLoTL}, Now: func() time.Time { return now }})
 	require.NoError(t, err)
 	granted := func(id string) bool {
 		resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
@@ -250,6 +250,7 @@ func TestFreshness_LoTLLapseSparesIndependentTrust(t *testing.T) {
 // missing or unmapped action is denied, not accepted against every list type.
 func TestRoleScope_RequireRoleDirectEntity(t *testing.T) {
 	cfg := Config{
+		Revocation:      revocationOff,
 		RequireRole:     true,
 		RoleSchemeTypes: map[string][]string{"credential-issuer": {etsi119602.LoTETypePIDProviders}},
 	}
@@ -293,7 +294,7 @@ func TestDisplayName_FromListedEntity(t *testing.T) {
 
 	l := minimalLoTE("SE", named, trade, plain)
 	l.ListAndSchemeInformation.LoTEType = etsi119602.LoTETypePIDProviders
-	reg, err := New(Config{Sources: []string{writeLoTE(t, t.TempDir(), "l.json", l)}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{writeLoTE(t, t.TempDir(), "l.json", l)}})
 	require.NoError(t, err)
 
 	ask := func(id string, chain bool) *authzen.EvaluationResponse {

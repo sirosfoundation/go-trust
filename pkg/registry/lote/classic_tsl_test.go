@@ -160,7 +160,7 @@ func listsCert(t *testing.T, reg *Registry, ca *x509.Certificate, caKey *ecdsa.P
 }
 
 func (f *jwsFixture) verifiedConfig(src string, extra ...func(*Config)) Config {
-	cfg := Config{LoTLSources: []string{src}, VerifyJWS: true, TrustAnchorProvider: f.provider()}
+	cfg := Config{Revocation: revocationOff, LoTLSources: []string{src}, VerifyJWS: true, TrustAnchorProvider: f.provider()}
 	for _, fn := range extra {
 		fn(&cfg)
 	}
@@ -173,7 +173,7 @@ func TestClassicTSL_Unverified_Loaded(t *testing.T) {
 	tsl := f.writeFile("tsl.xml", classicTSLXML(false, "", classicSvc{svcCA, svcStatusGranted}))
 	lotl := f.plainLoTL("lotl.json", classicPointer(tsl))
 
-	reg, err := New(Config{LoTLSources: []string{lotl}})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{lotl}})
 	require.NoError(t, err)
 	assert.True(t, listsCert(t, reg, svcCA, svcKey), "certificate only present in the classic TSL must be trusted")
 	assert.Len(t, reg.lotes, 1)
@@ -185,7 +185,7 @@ func TestClassicTSL_Unverified_FetchFailureSkipped(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
 
-	reg, err := New(Config{LoTLSources: []string{lotl}, Logger: logger})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{lotl}, Logger: logger})
 	require.NoError(t, err)
 	assert.Empty(t, reg.lotes)
 	assert.Contains(t, buf.String(), "level=ERROR")
@@ -200,7 +200,7 @@ func TestClassicTSL_Unverified_NestedPointersWarned(t *testing.T) {
 	lotl := f.plainLoTL("lotl.json", classicPointer(tsl))
 	var buf bytes.Buffer
 
-	_, err := New(Config{LoTLSources: []string{lotl}, Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	_, err := New(Config{Revocation: revocationOff, LoTLSources: []string{lotl}, Logger: slog.New(slog.NewTextHandler(&buf, nil))})
 	require.NoError(t, err)
 	assert.Contains(t, buf.String(), "pointers to other TSLs; they are not followed")
 }
@@ -335,7 +335,7 @@ func TestClassicTSL_EntityIDsDoNotCollideAcrossLists(t *testing.T) {
 	b := f.writeFile("b.xml", classicTSLXML(false, "", classicSvc{caB, svcStatusGranted}))
 	lotl := f.plainLoTL("lotl.json", classicPointer(a), classicPointer(b))
 
-	reg, err := New(Config{LoTLSources: []string{lotl}})
+	reg, err := New(Config{Revocation: revocationOff, LoTLSources: []string{lotl}})
 	require.NoError(t, err)
 	assert.Len(t, reg.index.byID, 2)
 	assert.True(t, listsCert(t, reg, caA, keyA))
@@ -352,7 +352,7 @@ func TestClassicTSL_NativeLoTEWithClassicTypeKeepsLoTEStatusRule(t *testing.T) {
 	lote.ListAndSchemeInformation.LoTEType = tslTypeEUGeneric
 	path := writeLoTE(t, f.dir, "native.json", lote)
 
-	reg, err := New(Config{Sources: []string{path}})
+	reg, err := New(Config{Revocation: revocationOff, Sources: []string{path}})
 	require.NoError(t, err)
 	assert.True(t, listsCert(t, reg, ca, caKey))
 }
@@ -529,6 +529,6 @@ func TestVerifyTSLSignature_Direct(t *testing.T) {
 func TestClassicTSL_FailClosedWithoutAnchorsStillRefuses(t *testing.T) {
 	f := newJWSFixture(t)
 	lotl := f.plainLoTL("lotl.json")
-	_, err := New(Config{LoTLSources: []string{lotl}, VerifyJWS: true})
+	_, err := New(Config{Revocation: revocationOff, LoTLSources: []string{lotl}, VerifyJWS: true})
 	require.ErrorIs(t, err, ErrVerifyJWSNoAnchors)
 }

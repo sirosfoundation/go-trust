@@ -140,6 +140,7 @@ A few `server` settings can also be set via CLI flag (`gt -host`, `-port`, `-ext
 | `registries.etsi.wrprc_service_types` | — | string list | WRPRCServiceTypes lists the TSL service types whose services' certificates may anchor a WRPRC registrar chain (the national registrars). The WRPRC evaluation's trust anchors are exactly those services' certificates — never the unfiltered pool, which mixes Access CAs and every other role: an ordinary access-certificate holder must not be able to self-sign registration claims. Empty means no registrar anchors are configured, and a presented WRPRC fails closed. |
 | `registries.etsi.wrprc_service_statuses` | — | string list | WRPRCServiceStatuses restricts the WRPRC registrar services further by status. Empty means granted-status services only (the policy default). |
 | `registries.etsi.wrprc_status_undetermined` | — | string | WRPRCStatusUndetermined is what happens to a WRPRC that references a status list whose status cannot be determined (unreachable, unverifiable or unreadable list): "deny" (the default) or "warn" (accept, with a wrprc_status_warning in the response). A revoked or suspended WRPRC is refused either way. |
+| `registries.etsi.revocation_mode` | — | string | RevocationMode is how the certificates on a validated path are checked for revocation, through their CRL distribution points and OCSP responders: "warn" (the default, also when absent) allows a revoked certificate and one whose status cannot be determined and reports them, "fail" denies both, "off" does not check. |
 
 ## registries.whitelist
 
@@ -148,6 +149,7 @@ A few `server` settings can also be set via CLI flag (`gt -host`, `-port`, `-ext
 | `registries.whitelist.enabled` | — | boolean |  |
 | `registries.whitelist.name` | — | string |  |
 | `registries.whitelist.description` | — | string |  |
+| `registries.whitelist.revocation_mode` | — | string | RevocationMode is how the certificates on a validated path are checked for revocation, through their CRL distribution points and OCSP responders: "warn" (the default, also when absent) allows a revoked certificate and one whose status cannot be determined and reports them, "fail" denies both, "off" does not check. |
 | `registries.whitelist.config_file` | — | string |  |
 | `registries.whitelist.watch_file` | — | boolean |  |
 | `registries.whitelist.lists` | — | map[string][]string (object) | Named lists (new format) |
@@ -241,6 +243,7 @@ ETSI TS 119 602 LoTE registry
 | `registries.lote.role_scheme_types` | — | map[string][]string (object) | RoleSchemeTypes maps an AuthZEN action name to the LoTE types whose entities may act in that role. An action name that is itself a LoTE type URI needs no entry. |
 | `registries.lote.wrprc_scheme_types` | — | string list | WRPRCSchemeTypes lists the LoTE types whose listed entities may issue WRPRCs (the national registrars). The WRPRC evaluation's trust anchors are exactly the certificates of entities listed under these types — never the global pool, which also holds Access CAs and every other role: an ordinary access-certificate holder must not be able to self-sign registration claims. Empty means no registrar anchors are configured, and a presented WRPRC fails closed. |
 | `registries.lote.wrprc_status_undetermined` | — | string | WRPRCStatusUndetermined is what happens to a WRPRC that references a status list whose status cannot be determined (unreachable, unverifiable or unreadable list): "deny" (the default) or "warn" (accept, with a wrprc_status_warning in the response). A revoked or suspended WRPRC is refused either way. |
+| `registries.lote.revocation_mode` | — | string | RevocationMode is how the certificates on a validated path are checked for revocation, through their CRL distribution points and OCSP responders: "warn" (the default, also when absent) allows a revoked certificate and one whose status cannot be determined and reports them, "fail" denies both, "off" does not check. |
 | `registries.lote.require_role` | — | boolean | RequireRole denies requests, for directly listed entities as well as CA-anchored chains, without a role that resolves to LoTE types. |
 | `registries.lote.trust_anchor_bundle` | — | string | TrustAnchorBundle is the path to a PEM file of CA certificates that anchor the x5c chain of the JWS signer of every JSON LoTE and LoTL (compact, flattened or embedded-signature serialisation), and the XMLDSig signer certificate chain of every XML LoTE and every classic TS 119 612 TSL. Required when verify_jws is true (startup is refused without it). When set, signatures are verified even if verify_jws is false: configured anchors are never silently ignored. |
 | `registries.lote.fetch_timeout` | — | string |  |
@@ -328,6 +331,7 @@ System X.509 certificate pool (the host trust store)
 | `registries.systemcertpool.enabled` | — | boolean |  |
 | `registries.systemcertpool.name` | — | string |  |
 | `registries.systemcertpool.description` | — | string |  |
+| `registries.systemcertpool.revocation_mode` | — | string | RevocationMode is how the certificates on a validated path are checked for revocation, through their CRL distribution points and OCSP responders: "warn" (the default, also when absent) allows a revoked certificate and one whose status cannot be determined and reports them, "fail" denies both, "off" does not check. |
 
 ## registries.always_trusted
 

@@ -99,6 +99,7 @@ func TestETSIRegistry_WithTestServer(t *testing.T) {
 
 	// Create ETSI registry with the CA bundle
 	reg, err := etsi.NewTSLRegistry(etsi.TSLConfig{
+		Revocation:  revocationOff,
 		Name:        "test-etsi",
 		Description: "Test ETSI TSL Registry",
 		CertBundle:  caBundlePath,
@@ -368,6 +369,7 @@ func TestETSIRegistry_CertificateChain(t *testing.T) {
 
 	// Create ETSI registry with both root and intermediate CA
 	reg, err := etsi.NewTSLRegistry(etsi.TSLConfig{
+		Revocation:  revocationOff,
 		Name:        "test-etsi-chain",
 		Description: "Test ETSI TSL Registry with Chain",
 		CertBundle:  caBundlePath,
