@@ -161,9 +161,10 @@ func New(cfg *Config) (*Registry, error) {
 
 // Evaluate verifies an issuer's X5C certificate chain against the VICAL's
 // CertificateInfo entries, enforcing the matched entry's docType list if
-// req.Context["doc_type"] is present (skipped, not denied, if the caller
-// doesn't supply one - enforcement requires the caller to actually know
-// what doctype it's asking about).
+// req.Context["doc_type"] is present, or else against the credential types
+// that chose a typed policy. With neither, the check is skipped, not denied:
+// enforcement requires the caller to actually know what doctype it's asking
+// about.
 func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest) (*authzen.EvaluationResponse, error) {
 	if req.IsResolutionOnlyRequest() {
 		return r.evaluateTrustAnchorPreload(ctx, req)
@@ -194,15 +195,21 @@ func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest)
 	}
 
 	if requestedDocType, ok := req.Context["doc_type"].(string); ok && requestedDocType != "" {
+		if !listsDocType(matchedInfo.DocType, requestedDocType) {
+			return r.denyWithReason(fmt.Sprintf("certificate not listed in VICAL for docType %q", requestedDocType)), nil
+		}
+	} else if selected := registry.PolicyStrings(req, registry.SelectedCredentialTypesContextKey); len(selected) > 0 {
+		// The request's credential types chose a typed policy: the entry must
+		// be listed for one of them, as for an explicit doc_type.
 		found := false
-		for _, dt := range matchedInfo.DocType {
-			if dt == requestedDocType {
+		for _, t := range selected {
+			if listsDocType(matchedInfo.DocType, t) {
 				found = true
 				break
 			}
 		}
 		if !found {
-			return r.denyWithReason(fmt.Sprintf("certificate not listed in VICAL for docType %q", requestedDocType)), nil
+			return r.denyWithReason(fmt.Sprintf("certificate not listed in VICAL for any of the docTypes %v", selected)), nil
 		}
 	}
 
@@ -561,4 +568,14 @@ func validateChainAgainstVical(chain []*x509.Certificate, infos []CertificateInf
 		CurrentTime:   time.Now(),
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	})
+}
+
+// listsDocType reports whether docTypes contains docType.
+func listsDocType(docTypes []string, docType string) bool {
+	for _, dt := range docTypes {
+		if dt == docType {
+			return true
+		}
+	}
+	return false
 }

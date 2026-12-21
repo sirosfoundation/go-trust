@@ -301,3 +301,29 @@ func TestPolicySelection_RegistriesSeeTheSelectingTypes(t *testing.T) {
 	got = run("credential-verifier", map[string]interface{}{"credential_types": pidVCT, "doc_type": pidDoctype}, nil)
 	assert.Equal(t, pidVCT, got["credential_types"])
 }
+
+// The types that chose a typed policy reach registries in a server-controlled
+// key; the catch-all sets none, and a client cannot set it.
+func TestPolicySelection_SelectedTypesReachRegistries(t *testing.T) {
+	var captured map[string]interface{}
+	mgr := newCapturingManager(t, &captured)
+	pm := NewPolicyManager()
+	require.NoError(t, pm.RegisterPolicy(&Policy{Name: "pid-provider", Action: "credential-issuer", CredentialTypes: []string{pidDoctype, pidVCT}}))
+	require.NoError(t, pm.RegisterPolicy(&Policy{Name: "credential-issuer"}))
+	mgr.SetPolicyManager(pm)
+
+	forged := map[string]interface{}{SelectedCredentialTypesContextKey: []string{mdlDoctype}}
+	req := x5cRequest(forged)
+	req.Action = &authzen.Action{Name: "credential-issuer", Parameters: map[string]interface{}{
+		"credential_types": []interface{}{"urn:other", pidDoctype},
+	}}
+	_, err := mgr.Evaluate(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, []string{pidDoctype}, captured[SelectedCredentialTypesContextKey], "only the types the policy covers")
+
+	req = x5cRequest(forged)
+	req.Action = &authzen.Action{Name: "credential-issuer", Parameters: map[string]interface{}{"credential_types": []interface{}{"urn:other"}}}
+	_, err = mgr.Evaluate(context.Background(), req)
+	require.NoError(t, err)
+	assert.NotContains(t, captured, SelectedCredentialTypesContextKey, "the catch-all is chosen by no type")
+}

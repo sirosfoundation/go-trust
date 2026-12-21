@@ -345,6 +345,17 @@ func (m *RegistryManager) resolvePolicyContext(req *authzen.EvaluationRequest) *
 			return policyCtx
 		}
 		policyCtx.Policy, policyCtx.Resolution = pm.ResolvePolicy(actionName, types)
+		if p := policyCtx.Policy; p != nil && policyCtx.TypedSelection && len(p.CredentialTypes) > 0 {
+			covered := make(map[string]bool, len(p.CredentialTypes))
+			for _, t := range p.CredentialTypes {
+				covered[t] = true
+			}
+			for _, t := range types {
+				if covered[t] {
+					policyCtx.SelectedTypes = append(policyCtx.SelectedTypes, t)
+				}
+			}
+		}
 	}
 
 	return policyCtx
@@ -485,6 +496,10 @@ func (m *RegistryManager) applyPolicyToRequest(req *authzen.EvaluationRequest, p
 
 	if policyCtx.Policy == nil {
 		return
+	}
+
+	if len(policyCtx.SelectedTypes) > 0 {
+		req.Context[SelectedCredentialTypesContextKey] = policyCtx.SelectedTypes
 	}
 
 	// Verifier identifiers the policy enables. Registries read it through

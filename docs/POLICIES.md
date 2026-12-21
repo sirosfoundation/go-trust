@@ -47,8 +47,14 @@ For a request with action A:
    judging it against PID anchors.
 
 If an action has typed policies, a request with unreadable credential types
-(not strings) is denied. For other actions, the types are not used to choose
-a policy.
+is denied: `credential_types` must be a string or a list of strings, and
+`doc_type` a string. For other actions, the types are not used to choose a
+policy.
+
+Registries judge the types that chose the policy. Where an action has typed
+policies, `credential_types` reaches them as the full list read above, and
+VICAL, when the request has no `doc_type`, accepts only an entry listed for
+one of the request's types that the chosen policy covers.
 
 `gt` does not start when two policies cover the same credential type for one
 action, when one action has two catch-alls, or when a policy lists an empty

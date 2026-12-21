@@ -376,6 +376,22 @@ const (
 	PolicyCredentialTypesConflict
 )
 
+// SelectedCredentialTypesContextKey carries PolicyContext.SelectedTypes to
+// registries, which may require the presented key to be authorised for one
+// of them (VICAL does, when the request names no doc_type). Server-controlled:
+// sanitizeRequestContext removes it from client input.
+const SelectedCredentialTypesContextKey = "_selected_credential_types"
+
+// PolicyStrings returns the []string a policy stored in req.Context under
+// key, or nil.
+func PolicyStrings(req *authzen.EvaluationRequest, key string) []string {
+	if req == nil || req.Context == nil {
+		return nil
+	}
+	v, _ := req.Context[key].([]string)
+	return v
+}
+
 // PolicyManager manages trust policies and routes requests based on
 // action.name and the request's credential types.
 type PolicyManager struct {
@@ -662,6 +678,10 @@ type PolicyContext struct {
 	// TypedSelection is set when the action has policies that declare
 	// credential types, so CredentialTypes took part in choosing Policy.
 	TypedSelection bool
+
+	// SelectedTypes are the request's credential types that Policy covers:
+	// the types that chose it. Empty when the catch-all applies.
+	SelectedTypes []string
 
 	// CredentialTypesErr is set when the request's credential_types could not
 	// be read; the request is denied.
