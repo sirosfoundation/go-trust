@@ -37,7 +37,8 @@ For a request with action A:
    request is denied (the default), or judged by the default policy.
 3. If a policy for A covers one of the request's credential types, it
    applies. If the request's types are covered by more than one policy, the
-   request is denied.
+   request is denied, so a caller names the types of one credential per
+   request (its vct, its doctype, or both).
 4. Otherwise the policy for A without `credential_types`, the catch-all,
    applies. A request that names no credential type only ever gets the
    catch-all.
