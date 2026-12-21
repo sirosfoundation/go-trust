@@ -1380,6 +1380,13 @@ func configurePoliciesFromConfig(cfg *config.Config, registryMgr *registry.Regis
 			}
 		}
 
+		if policyCfg.LoTE != nil {
+			policy.LoTE = &registry.LoTEPolicyConstraints{SchemeTypes: policyCfg.LoTE.SchemeTypes}
+		}
+		if policyCfg.Whitelist != nil {
+			policy.Whitelist = &registry.WhitelistPolicyConstraints{Lists: policyCfg.Whitelist.Lists}
+		}
+
 		// Convert FIDO MDS3 constraints
 		if policyCfg.FIDOMDS3 != nil {
 			policy.FIDOMDS3 = &registry.FIDOMDS3PolicyConstraints{
@@ -1493,6 +1500,8 @@ func warnPolicyActions(cfg *config.Config, logger logging.Logger) {
 		}
 	}
 
+	warnPolicyWhitelistLists(cfg, names, logger)
+
 	// The policy layer denies unknown actions when policies are configured
 	// (fail-closed by default) or when fail-closed is set explicitly.
 	layerDenies := cfg.Policies.FailClosedOnUnknownActionEffective() &&
@@ -1537,6 +1546,39 @@ func warnPolicyActions(cfg *config.Config, logger logging.Logger) {
 			logger.Warn("registries.lote.role_scheme_types maps an action no policy answers for; "+
 				"requests naming it are denied before the registry sees them, so the mapping has no effect",
 				logging.F("action", action), logging.F("policy_actions", sortedKeys(declared)))
+		}
+	}
+}
+
+// warnPolicyWhitelistLists logs policy whitelist.lists entries the whitelist
+// does not define at startup. Such a list matches nothing; the policy's other
+// lists still apply, and the whitelist configuration file may define it
+// later. Only a whitelist configured in the config file is checked: one
+// installed from command-line flags is not visible here.
+func warnPolicyWhitelistLists(cfg *config.Config, policyNames []string, logger logging.Logger) {
+	w := cfg.Registries.Whitelist
+	if w == nil || !w.Enabled {
+		return
+	}
+	wc := static.WhitelistConfig{Lists: w.Lists, Issuers: w.Issuers, Verifiers: w.Verifiers, TrustedSubjects: w.TrustedSubjects}
+	if w.ConfigFile != "" {
+		loaded, err := static.LoadWhitelistConfig(w.ConfigFile)
+		if err != nil {
+			return // reported where the whitelist is configured
+		}
+		wc = loaded
+	}
+	defined := wc.ListNames()
+	for _, name := range policyNames {
+		p := cfg.Policies.Policies[name]
+		if p == nil || p.Whitelist == nil {
+			continue
+		}
+		for _, list := range p.Whitelist.Lists {
+			if !defined[list] {
+				logger.Warn("Policy names a whitelist list the whitelist does not define; the list matches no subject until it exists",
+					logging.F("policy", name), logging.F("list", list))
+			}
 		}
 	}
 }

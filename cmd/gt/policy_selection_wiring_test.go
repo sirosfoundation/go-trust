@@ -145,3 +145,50 @@ func TestWarnPolicyActions_ExplicitFailClosedWithoutPolicies(t *testing.T) {
 		t.Errorf("warned without opting in: %v", w.warns)
 	}
 }
+
+func TestConfigurePolicies_Scoping(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Policies.Policies = map[string]*config.PolicyConfig{
+		"credential-issuer": {
+			Constraints: &config.PolicyConstraintsConfig{RequireKeyBinding: true},
+			LoTE:        &config.LoTEPolicyConfig{SchemeTypes: []string{"pid-type"}},
+			Whitelist:   &config.WhitelistPolicyConfig{Lists: []string{"pid-issuers"}},
+		},
+	}
+	mgr := registry.NewRegistryManager(registry.FirstMatch, 10*time.Second)
+	configurePoliciesFromConfig(cfg, mgr, logging.SilentLogger())
+	p := mgr.GetPolicyManager().GetPolicy("credential-issuer")
+	if p == nil || p.LoTE == nil || p.Whitelist == nil ||
+		len(p.LoTE.SchemeTypes) != 1 || p.LoTE.SchemeTypes[0] != "pid-type" ||
+		len(p.Whitelist.Lists) != 1 || p.Whitelist.Lists[0] != "pid-issuers" {
+		t.Fatalf("scoping not carried into the policy: %+v", p)
+	}
+}
+
+func TestWarnPolicyWhitelistLists(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Registries.Whitelist = &config.WhitelistRegistryConfig{
+		Enabled: true,
+		Lists:   map[string][]string{"pid-issuers": {"https://pid.example.com"}},
+	}
+	cfg.Policies.Policies = map[string]*config.PolicyConfig{
+		"credential-issuer": {Whitelist: &config.WhitelistPolicyConfig{Lists: []string{"pid-issuers", "missing"}}},
+	}
+	w := newWarnRecorder()
+	warnPolicyActions(cfg, w)
+	if got := w.matching("whitelist list", "list=missing"); len(got) != 1 {
+		t.Errorf("undefined list not reported: %v", w.warns)
+	}
+	if got := w.matching("whitelist list", "list=pid-issuers"); len(got) != 0 {
+		t.Errorf("a defined list was reported: %v", got)
+	}
+
+	// A whitelist installed from command-line flags is not in the config:
+	// its lists cannot be checked here, so nothing is reported (#311 review).
+	cfg.Registries.Whitelist = nil
+	w = newWarnRecorder()
+	warnPolicyActions(cfg, w)
+	if got := w.matching("whitelist list"); len(got) != 0 {
+		t.Errorf("lists reported without a configured whitelist: %v", got)
+	}
+}

@@ -64,6 +64,49 @@ type Policy struct {
 
 	// EMRTD contains eMRTD document-signer registry constraints
 	EMRTD *EMRTDPolicyConstraints `json:"emrtd,omitempty" yaml:"emrtd,omitempty"`
+
+	// LoTE contains LoTE registry constraints
+	LoTE *LoTEPolicyConstraints `json:"lote,omitempty" yaml:"lote,omitempty"`
+
+	// Whitelist contains whitelist registry constraints
+	Whitelist *WhitelistPolicyConstraints `json:"whitelist,omitempty" yaml:"whitelist,omitempty"`
+}
+
+// LoTEPolicyConstraints scopes the LoTE registry for requests this policy
+// judges.
+type LoTEPolicyConstraints struct {
+	// SchemeTypes are the LoTE types whose entities may act for requests this
+	// policy judges. When set, they replace the registry's role_scheme_types
+	// lookup by action name, and they count as a role for require_role.
+	SchemeTypes []string `json:"scheme_types,omitempty" yaml:"scheme_types,omitempty"`
+}
+
+// WhitelistPolicyConstraints scopes the whitelist registry for requests this
+// policy judges.
+type WhitelistPolicyConstraints struct {
+	// Lists are the whitelist lists a subject must be on for requests this
+	// policy judges. When set, they replace the registry's action-to-list
+	// lookup, and the trusted_subjects list counts only if it is named.
+	Lists []string `json:"lists,omitempty" yaml:"lists,omitempty"`
+}
+
+// Request context keys through which a policy scopes registries. They are
+// server-controlled: sanitizeRequestContext removes them from client input.
+const (
+	// LoTESchemeTypesContextKey carries LoTEPolicyConstraints.SchemeTypes.
+	LoTESchemeTypesContextKey = "_lote_scheme_types"
+	// WhitelistListsContextKey carries WhitelistPolicyConstraints.Lists.
+	WhitelistListsContextKey = "_whitelist_lists"
+)
+
+// PolicyStrings returns the []string a policy stored in req.Context under
+// key, or nil.
+func PolicyStrings(req *authzen.EvaluationRequest, key string) []string {
+	if req == nil || req.Context == nil {
+		return nil
+	}
+	v, _ := req.Context[key].([]string)
+	return v
 }
 
 // PolicyConstraints contains registry-agnostic trust constraints.
@@ -383,16 +426,6 @@ const (
 // sanitizeRequestContext removes it from client input.
 const SelectedCredentialTypesContextKey = "_selected_credential_types"
 
-// PolicyStrings returns the []string a policy stored in req.Context under
-// key, or nil.
-func PolicyStrings(req *authzen.EvaluationRequest, key string) []string {
-	if req == nil || req.Context == nil {
-		return nil
-	}
-	v, _ := req.Context[key].([]string)
-	return v
-}
-
 // PolicyManager manages trust policies and routes requests based on
 // action.name and the request's credential types.
 type PolicyManager struct {
@@ -480,6 +513,9 @@ func (pm *PolicyManager) RegisterPolicy(policy *Policy) error {
 	if err := ValidatePolicyCredentialTypes(policy.CredentialTypes); err != nil {
 		return fmt.Errorf("policy %q: %w", policy.Name, err)
 	}
+	if err := validatePolicyScoping(policy); err != nil {
+		return fmt.Errorf("policy %q: %w", policy.Name, err)
+	}
 	action := policy.ActionName()
 	types := append([]string(nil), policy.CredentialTypes...)
 	if ap := pm.actions[action]; ap != nil {
@@ -560,6 +596,35 @@ func (pm *PolicyManager) DeclaredActions() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// validatePolicyScoping rejects an empty LoTE or whitelist block, or an empty
+// entry in one. An empty block would scope nothing, so the registry would
+// fall back to its action-name scoping: a restriction written down but not
+// applied.
+func validatePolicyScoping(policy *Policy) error {
+	check := func(setting string, entries []string) error {
+		if len(entries) == 0 {
+			return fmt.Errorf("%s is empty; remove it or name at least one", setting)
+		}
+		for _, e := range entries {
+			if strings.TrimSpace(e) == "" {
+				return fmt.Errorf("%s has an empty entry", setting)
+			}
+		}
+		return nil
+	}
+	if policy.LoTE != nil {
+		if err := check("lote.scheme_types", policy.LoTE.SchemeTypes); err != nil {
+			return err
+		}
+	}
+	if policy.Whitelist != nil {
+		if err := check("whitelist.lists", policy.Whitelist.Lists); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ValidatePolicyCredentialTypes rejects an empty or repeated credential type

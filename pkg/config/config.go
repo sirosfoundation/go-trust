@@ -590,6 +590,28 @@ type PolicyConfig struct {
 
 	// EMRTD contains eMRTD document-signer constraints
 	EMRTD *EMRTDPolicyConfig `yaml:"emrtd,omitempty"`
+
+	// LoTE scopes the LoTE registry for requests this policy judges.
+	LoTE *LoTEPolicyConfig `yaml:"lote,omitempty"`
+
+	// Whitelist scopes the whitelist registry for requests this policy judges.
+	Whitelist *WhitelistPolicyConfig `yaml:"whitelist,omitempty"`
+}
+
+// LoTEPolicyConfig scopes the LoTE registry for one policy.
+type LoTEPolicyConfig struct {
+	// SchemeTypes are the LoTE types whose entities may act for requests this
+	// policy judges. When set, they replace registries.lote.role_scheme_types
+	// for those requests and count as a role for require_role.
+	SchemeTypes []string `yaml:"scheme_types,omitempty"`
+}
+
+// WhitelistPolicyConfig scopes the whitelist registry for one policy.
+type WhitelistPolicyConfig struct {
+	// Lists are the whitelist lists a subject must be on for requests this
+	// policy judges. When set, they replace the whitelist's actions mapping
+	// for those requests, and trusted_subjects counts only if it is named.
+	Lists []string `yaml:"lists,omitempty"`
 }
 
 // PolicyConstraintsConfig contains registry-agnostic trust constraints.
@@ -1051,6 +1073,16 @@ func (c *Config) Validate() error {
 			if err := registry.ValidatePolicyCredentialTypes(p.CredentialTypes); err != nil {
 				return fmt.Errorf("policy %q: %w", name, err)
 			}
+			if p.LoTE != nil {
+				if err := nonEmptyEntries("lote.scheme_types", p.LoTE.SchemeTypes); err != nil {
+					return fmt.Errorf("policy %q: %w", name, err)
+				}
+			}
+			if p.Whitelist != nil {
+				if err := nonEmptyEntries("whitelist.lists", p.Whitelist.Lists); err != nil {
+					return fmt.Errorf("policy %q: %w", name, err)
+				}
+			}
 		}
 	}
 	if err := c.validatePolicySelection(); err != nil {
@@ -1064,6 +1096,20 @@ func (c *Config) Validate() error {
 		return err
 	}
 
+	return nil
+}
+
+// nonEmptyEntries refuses an empty list or an empty entry in a setting that,
+// when present, must name something.
+func nonEmptyEntries(setting string, entries []string) error {
+	if len(entries) == 0 {
+		return fmt.Errorf("%s is empty; remove it or name at least one", setting)
+	}
+	for _, e := range entries {
+		if strings.TrimSpace(e) == "" {
+			return fmt.Errorf("%s has an empty entry", setting)
+		}
+	}
 	return nil
 }
 

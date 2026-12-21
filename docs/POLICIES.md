@@ -62,6 +62,28 @@ one of the request's types that the chosen policy covers.
 action, when one action has two catch-alls, or when a policy lists an empty
 or repeated type.
 
+## Scoping registries from the policy
+
+Once callers send only the role, the action name no longer says which lists
+count. The policy can say it instead:
+
+```yaml
+pid-provider:
+  action: credential-issuer
+  credential_types: [eu.europa.ec.eudi.pid.1, urn:eudi:pid:1]
+  lote:      { scheme_types: ["http://uri.etsi.org/19602/LoTEType/EUPIDProvidersList"] }
+  whitelist: { lists: [pid-issuers] }
+```
+
+- `lote.scheme_types` replaces `registries.lote.role_scheme_types` for the
+  requests this policy judges, and counts as a role for `require_role`.
+- `whitelist.lists` replaces the whitelist's `actions` mapping for those
+  requests. `trusted_subjects` counts only if it is named. A list the
+  whitelist does not define matches no subject; `gt` warns about it at
+  startup.
+
+Without these settings, both registries scope by action name as before.
+
 ## Existing configurations
 
 A policy without `action` and `credential_types` answers for its own name and
@@ -78,6 +100,7 @@ before.
   `credential-verifier` with `credential_types` do not reach such a policy.
   Restate it with `action` and `credential_types`;
 - `registries.lote.role_scheme_types` maps an action no policy answers for.
+  Scope the registry from the policy instead (see above).
   With `fail_closed_on_unknown_action` in force, such a request is denied
   before the registry sees it, so the mapping has no effect.
 
@@ -94,6 +117,8 @@ policies. To move a deployment whose policies are keyed `mdl-issuer`,
 1. Upgrade `gt`.
 2. Add `action` and `credential_types` to those policies, for example
    `mdl-issuer: {action: credential-issuer, credential_types: [org.iso.18013.5.1.mDL], ...}`.
-   A policy that sets `action` no longer answers for its own name, so do this
-   when the caller switches, or keep a copy under the old name until then.
+   Move any `role_scheme_types` or whitelist `actions` entry for the old name
+   into the policy's `lote` or `whitelist` block. A policy that sets `action`
+   no longer answers for its own name, so do this when the caller switches,
+   or keep a copy under the old name until then.
 3. Switch the caller.

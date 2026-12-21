@@ -83,3 +83,30 @@ func TestDeclaredActions(t *testing.T) {
 		t.Fatalf("DeclaredActions = %v", got)
 	}
 }
+
+func TestValidate_PolicyScoping(t *testing.T) {
+	kb := &PolicyConstraintsConfig{RequireKeyBinding: true}
+	for name, tc := range map[string]struct {
+		p    *PolicyConfig
+		want string
+	}{
+		"lote types":          {p: &PolicyConfig{Constraints: kb, LoTE: &LoTEPolicyConfig{SchemeTypes: []string{"t"}}}},
+		"whitelist lists":     {p: &PolicyConfig{Constraints: kb, Whitelist: &WhitelistPolicyConfig{Lists: []string{"l"}}}},
+		"empty lote":          {p: &PolicyConfig{Constraints: kb, LoTE: &LoTEPolicyConfig{}}, want: "lote.scheme_types is empty"},
+		"blank lote entry":    {p: &PolicyConfig{Constraints: kb, LoTE: &LoTEPolicyConfig{SchemeTypes: []string{""}}}, want: "lote.scheme_types has an empty entry"},
+		"empty whitelist":     {p: &PolicyConfig{Constraints: kb, Whitelist: &WhitelistPolicyConfig{}}, want: "whitelist.lists is empty"},
+		"blank whitelist one": {p: &PolicyConfig{Constraints: kb, Whitelist: &WhitelistPolicyConfig{Lists: []string{"l", " "}}}, want: "whitelist.lists has an empty entry"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := validBaseConfig()
+			c.Policies.Policies = map[string]*PolicyConfig{"credential-issuer": tc.p}
+			err := c.Validate()
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatalf("refused: %v", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+		})
+	}
+}

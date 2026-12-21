@@ -323,8 +323,13 @@ func (r *Registry) Stop() {
 var loteTypePrefix = strings.TrimSuffix(etsi119602.LoTETypePIDProviders, "EUPIDProvidersList")
 
 // roleTypes returns the LoTE types a request's role is limited to, or nil when
-// the request carries no role this registry can scope by.
+// the request carries no role this registry can scope by. Scheme types set by
+// the request's policy come first; otherwise the action name is looked up in
+// RoleSchemeTypes, or taken as a LoTE type itself.
 func (r *Registry) roleTypes(req *authzen.EvaluationRequest) []string {
+	if types := registry.PolicyStrings(req, registry.LoTESchemeTypesContextKey); len(types) > 0 {
+		return types
+	}
 	if req.Action == nil || req.Action.Name == "" {
 		return nil
 	}
@@ -380,8 +385,14 @@ func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest)
 		}
 	}
 	if len(variants) > 0 && len(candidates) == 0 {
+		// A policy can scope a request that names no action, so describe the
+		// role by the types it allows when there is no action name.
+		role := fmt.Sprintf("%v", roleTypes)
+		if req.Action != nil && req.Action.Name != "" {
+			role = fmt.Sprintf("%q", req.Action.Name)
+		}
 		reason := map[string]interface{}{
-			"admin": fmt.Sprintf("entity %q is not listed in a LoTE type permitted for role %q", subjectID, req.Action.Name),
+			"admin": fmt.Sprintf("entity %q is not listed in a LoTE type permitted for role %s", subjectID, role),
 		}
 		addCredentialTypesToReason(reason, credentialTypes)
 		return &authzen.EvaluationResponse{Decision: false, Context: &authzen.EvaluationResponseContext{Reason: reason}}, nil
@@ -403,7 +414,11 @@ func (r *Registry) Evaluate(ctx context.Context, req *authzen.EvaluationRequest)
 		// as equivalent to "registered but not yet notified in LoTE".
 		// Release the RLock before the (potentially blocking) network call to avoid
 		// stalling concurrent refreshes or other evaluations under the writer lock.
-		if r.config.RegisterClient != nil {
+		// A register entry says the subject is a registered relying party,
+		// not that it is listed under a type the request's policy permits,
+		// so a policy-scoped request does not fall back to the register.
+		policyScoped := len(registry.PolicyStrings(req, registry.LoTESchemeTypesContextKey)) > 0
+		if r.config.RegisterClient != nil && !policyScoped {
 			regClient := r.config.RegisterClient
 			r.mu.RUnlock()
 			regEnt, regErr := regClient.LookupRP(ctx, subjectID)
