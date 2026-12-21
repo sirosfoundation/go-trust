@@ -323,8 +323,13 @@ func (r *Registry) Stop() {
 var loteTypePrefix = strings.TrimSuffix(etsi119602.LoTETypePIDProviders, "EUPIDProvidersList")
 
 // roleTypes returns the LoTE types a request's role is limited to, or nil when
-// the request carries no role this registry can scope by.
+// the request carries no role this registry can scope by. Scheme types set by
+// the request's policy come first; otherwise the action name is looked up in
+// RoleSchemeTypes, or taken as a LoTE type itself.
 func (r *Registry) roleTypes(req *authzen.EvaluationRequest) []string {
+	if types := registry.PolicyStrings(req, registry.LoTESchemeTypesContextKey); len(types) > 0 {
+		return types
+	}
 	if req.Action == nil || req.Action.Name == "" {
 		return nil
 	}

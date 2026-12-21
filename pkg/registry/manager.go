@@ -564,6 +564,13 @@ func (m *RegistryManager) applyPolicyToRequest(req *authzen.EvaluationRequest, p
 	}
 
 	// Apply DID constraints
+	if lote := policyCtx.Policy.LoTE; lote != nil && len(lote.SchemeTypes) > 0 {
+		req.Context[LoTESchemeTypesContextKey] = lote.SchemeTypes
+	}
+	if wl := policyCtx.Policy.Whitelist; wl != nil && len(wl.Lists) > 0 {
+		req.Context[WhitelistListsContextKey] = wl.Lists
+	}
+
 	if policyCtx.Policy.DID != nil {
 		didPolicy := policyCtx.Policy.DID
 		if len(didPolicy.AllowedDomains) > 0 {

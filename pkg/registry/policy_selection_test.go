@@ -327,3 +327,41 @@ func TestPolicySelection_SelectedTypesReachRegistries(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, captured, SelectedCredentialTypesContextKey, "the catch-all is chosen by no type")
 }
+
+// The selected policy's LoTE and whitelist scoping reaches registries through
+// server-controlled context keys, which a client cannot set itself.
+func TestPolicyScoping_ReachesRegistries(t *testing.T) {
+	var captured map[string]interface{}
+	mgr := newCapturingManager(t, &captured)
+	pm := NewPolicyManager()
+	require.NoError(t, pm.RegisterPolicy(&Policy{
+		Name: "pid-provider", Action: "credential-issuer", CredentialTypes: []string{pidVCT},
+		LoTE:      &LoTEPolicyConstraints{SchemeTypes: []string{"pid-list-type"}},
+		Whitelist: &WhitelistPolicyConstraints{Lists: []string{"pid-issuers"}},
+	}))
+	require.NoError(t, pm.RegisterPolicy(&Policy{Name: "credential-issuer"}))
+	mgr.SetPolicyManager(pm)
+
+	forged := map[string]interface{}{
+		LoTESchemeTypesContextKey: []string{"forged"},
+		WhitelistListsContextKey:  []string{"forged"},
+	}
+	req := x5cRequest(forged)
+	req.Action = &authzen.Action{Name: "credential-issuer", Parameters: map[string]interface{}{
+		"credential_types":        []interface{}{pidVCT},
+		LoTESchemeTypesContextKey: []string{"forged"},
+	}}
+	_, err := mgr.Evaluate(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"pid-list-type"}, captured[LoTESchemeTypesContextKey])
+	assert.Equal(t, []string{"pid-issuers"}, captured[WhitelistListsContextKey])
+
+	// The catch-all sets no scoping, and forged keys do not survive.
+	req = x5cRequest(forged)
+	req.Action = &authzen.Action{Name: "credential-issuer"}
+	_, err = mgr.Evaluate(context.Background(), req)
+	require.NoError(t, err)
+	assert.NotContains(t, captured, LoTESchemeTypesContextKey)
+	assert.NotContains(t, captured, WhitelistListsContextKey)
+	assert.Nil(t, PolicyStrings(&authzen.EvaluationRequest{Context: captured}, LoTESchemeTypesContextKey))
+}

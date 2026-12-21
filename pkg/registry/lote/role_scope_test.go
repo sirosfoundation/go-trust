@@ -12,6 +12,7 @@ import (
 
 	"github.com/sirosfoundation/g119612/pkg/etsi119602"
 	"github.com/sirosfoundation/go-trust/pkg/authzen"
+	"github.com/sirosfoundation/go-trust/pkg/registry"
 )
 
 // A registry resolving several list types (as the WE BUILD WP4 LoTL does) must
@@ -325,4 +326,44 @@ func TestDisplayName_FromListedEntity(t *testing.T) {
 	require.True(t, r.Decision, "%v", r.Context)
 	assert.Empty(t, r.Context.DisplayName)
 	assert.Empty(t, r.Context.DisplayNameL10n)
+}
+
+// withPolicyTypes sets the scheme types a policy chose for req, as the
+// registry manager does.
+func withPolicyTypes(req *authzen.EvaluationRequest, types ...string) *authzen.EvaluationRequest {
+	req.Context = map[string]interface{}{registry.LoTESchemeTypesContextKey: types}
+	return req
+}
+
+// A policy's scheme types replace the action-name lookup (#309): once callers
+// send only the role, the policy is what says which list types count.
+func TestRoleScope_PolicySchemeTypes(t *testing.T) {
+	cfg := Config{Revocation: revocationOff, RequireRole: true, RoleSchemeTypes: map[string][]string{
+		"credential-issuer": {etsi119602.LoTETypePIDProviders},
+	}}
+	reg, leaf := roleScopedRegistry(t, cfg)
+	eval := func(req *authzen.EvaluationRequest) bool {
+		t.Helper()
+		resp, err := reg.Evaluate(context.Background(), req)
+		require.NoError(t, err)
+		return resp.Decision
+	}
+
+	assert.False(t, eval(roleRequest(leaf, "credential-issuer")), "the action maps to PID lists; the CA is a wallet provider")
+	assert.True(t, eval(withPolicyTypes(roleRequest(leaf, "credential-issuer"), etsi119602.LoTETypeWalletProviders)),
+		"the policy's types replace the action mapping")
+	assert.False(t, eval(withPolicyTypes(roleRequest(leaf, etsi119602.LoTETypeWalletProviders), etsi119602.LoTETypePIDProviders)),
+		"the policy's types win over an action naming a LoTE type")
+	assert.True(t, eval(withPolicyTypes(roleRequest(leaf, ""), etsi119602.LoTETypeWalletProviders)),
+		"policy types count as a role for require_role")
+
+	direct := func(types ...string) bool {
+		return eval(withPolicyTypes(&authzen.EvaluationRequest{
+			Subject:  authzen.Subject{Type: "key", ID: "urn:pid-provider:no"},
+			Resource: authzen.Resource{ID: "urn:pid-provider:no"},
+			Action:   &authzen.Action{Name: "credential-issuer"},
+		}, types...))
+	}
+	assert.True(t, direct(etsi119602.LoTETypePIDProviders), "a directly listed entity of the policy's type")
+	assert.False(t, direct(etsi119602.LoTETypeWalletProviders), "a directly listed entity of another type")
 }

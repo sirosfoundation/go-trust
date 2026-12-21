@@ -105,6 +105,8 @@ A few `server` settings can also be set via CLI flag (`gt -host`, `-port`, `-ext
 | `policies.policies.<name>.emrtd.crl_max_age` | — | string | CRLMaxAge is a Go duration (for example 168h). With "require-current", a CRL whose thisUpdate is older than this is not current, in addition to the rule that a CRL past nextUpdate is never current. Empty means only nextUpdate applies. |
 | `policies.policies.<name>.emrtd.crl_countries` | — | string list | CRLCountries limits "require-current" to these issuing states (ISO 3166-1 alpha-3, upper case). Empty means every state. |
 | `policies.policies.<name>.emrtd.crl_exempt_countries` | — | string list | CRLExemptCountries are states for which "require-current" is not applied, for example states that publish no CRL. Must not overlap crl_countries. |
+| `policies.policies.<name>.lote.scheme_types` | — | string list | SchemeTypes are the LoTE types whose entities may act for requests this policy judges. When set, they replace registries.lote.role_scheme_types for those requests and count as a role for require_role. |
+| `policies.policies.<name>.whitelist.lists` | — | string list | Lists are the whitelist lists a subject must be on for requests this policy judges. When set, they replace the whitelist's actions mapping for those requests, and trusted_subjects counts only if it is named. |
 
 ## registries.general
 

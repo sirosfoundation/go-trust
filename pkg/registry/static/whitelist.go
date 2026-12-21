@@ -542,6 +542,25 @@ var (
 	legacyVerifierActions = []string{"verifier", "credential-verifier", "verify"}
 )
 
+// ListNames returns the names of the lists this configuration defines,
+// including the legacy issuers, verifiers and trusted_subjects lists.
+func (c WhitelistConfig) ListNames() map[string]bool {
+	out := make(map[string]bool, len(c.Lists)+3)
+	for name := range c.Lists {
+		out[name] = true
+	}
+	if len(c.Issuers) > 0 {
+		out["issuers"] = true
+	}
+	if len(c.Verifiers) > 0 {
+		out["verifiers"] = true
+	}
+	if len(c.TrustedSubjects) > 0 {
+		out["trusted_subjects"] = true
+	}
+	return out
+}
+
 // ResolvedActions returns the action-to-list mappings this configuration
 // puts in force: the explicit actions (lower-cased) and, for actions not
 // mapped explicitly, the defaults of the legacy issuers and verifiers
@@ -821,27 +840,42 @@ func (r *WhitelistRegistry) Evaluate(ctx context.Context, req *authzen.Evaluatio
 	var matchedList string
 	var inWhitelist bool
 
-	if listName, ok := r.resolvedActions[role]; ok {
-		if entries, ok := r.resolvedLists[listName]; ok {
-			if r.matchesList(subjectID, entries) {
+	if policyLists := registry.PolicyStrings(req, registry.WhitelistListsContextKey); policyLists != nil {
+		// Lists set by the request's policy replace the action lookup and
+		// the trusted_subjects fallback.
+		for _, listName := range policyLists {
+			if entries, ok := r.resolvedLists[listName]; ok && r.matchesList(subjectID, entries) {
 				inWhitelist = true
 				matchedList = listName
+				break
 			}
 		}
-	}
-
-	// Fall back to trusted_subjects catch-all
-	if !inWhitelist {
-		if entries, ok := r.resolvedLists["trusted_subjects"]; ok {
-			if r.matchesList(subjectID, entries) {
-				inWhitelist = true
-				matchedList = "trusted_subjects"
+		if !inWhitelist {
+			return r.deny(subjectID, fmt.Sprintf("subject not on the policy's whitelist lists %v", policyLists))
+		}
+	} else {
+		if listName, ok := r.resolvedActions[role]; ok {
+			if entries, ok := r.resolvedLists[listName]; ok {
+				if r.matchesList(subjectID, entries) {
+					inWhitelist = true
+					matchedList = listName
+				}
 			}
 		}
-	}
 
-	if !inWhitelist {
-		return r.deny(subjectID, fmt.Sprintf("subject not in whitelist for action '%s'", role))
+		// Fall back to trusted_subjects catch-all
+		if !inWhitelist {
+			if entries, ok := r.resolvedLists["trusted_subjects"]; ok {
+				if r.matchesList(subjectID, entries) {
+					inWhitelist = true
+					matchedList = "trusted_subjects"
+				}
+			}
+		}
+
+		if !inWhitelist {
+			return r.deny(subjectID, fmt.Sprintf("subject not in whitelist for action '%s'", role))
+		}
 	}
 
 	// If this is a resolution-only request (no key provided), allow based on whitelist membership
