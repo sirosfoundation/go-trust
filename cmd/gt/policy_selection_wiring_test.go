@@ -146,7 +146,6 @@ func TestWarnPolicyActions_ExplicitFailClosedWithoutPolicies(t *testing.T) {
 	}
 }
 
-
 func TestConfigurePolicies_Scoping(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Policies.Policies = map[string]*config.PolicyConfig{
