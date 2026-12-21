@@ -54,13 +54,13 @@ const (
 	RevocationOff RevocationMode = "off"
 
 	// RevocationWarn allows every state but reports a reason for anything
-	// other than Good. A deployment chooses it explicitly, for example to
-	// keep working through a responder outage.
+	// other than Good, so a responder outage does not become an outage of
+	// the deployment.
 	RevocationWarn RevocationMode = "warn"
 
-	// RevocationFail rejects both Revoked and Undetermined. It is the
-	// default: an unreachable list is not evidence that a certificate is
-	// valid, so without an answer the certificate is not used.
+	// RevocationFail rejects both Revoked and Undetermined: an unreachable
+	// list is not evidence that a certificate is valid, so without an answer
+	// the certificate is not used.
 	RevocationFail RevocationMode = "fail"
 )
 

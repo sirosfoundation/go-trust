@@ -13,13 +13,15 @@ Each of these registries has a `revocation_mode` setting:
 
 | Mode | Revoked | Undetermined |
 |------|---------|--------------|
-| `fail` (default) | denied | denied, reported as a failure to evaluate |
-| `warn` | allowed, with a warning | allowed, with a warning |
+| `warn` (default) | allowed, with a warning | allowed, with a warning |
+| `fail` | denied | denied, reported as a failure to evaluate |
 | `off` | not checked | not checked |
 
-`fail` is the default, including when the setting is absent or empty. Any
-value other than these three is a configuration error, and `gt` does not
-start.
+`warn` is the default, including when the setting is absent or empty, so
+enabling the check changes no decision a deployment already gets. A
+deployment that wants revoked and unverifiable certificates refused sets
+`fail`. Any value other than these three is a configuration error, and `gt`
+does not start.
 
 ```yaml
 registries:
@@ -99,14 +101,17 @@ In `fail` mode:
 
 ## Upgrading
 
-Before this change these registries did not check revocation. With the
-default `fail` mode, a deployment now needs the following to keep allowing
-certificates:
+Before this change these registries did not check revocation. In the
+default `warn` mode they now check and report, and allow what they allowed
+before. A check adds a fetch per CRL or OCSP location; answers are cached as
+described above. To deny revoked and unverifiable certificates, set
+`revocation_mode: fail`. With `fail`, a deployment needs the following to
+keep allowing certificates:
 
 - Its document signer and reader certificates (and any intermediates) name
   a CRL distribution point or an OCSP responder.
 - `gt` can reach those locations. CRL fetches go through the same SSRF-safe
   client as other fetches, so private addresses are refused.
 
-A deployment that cannot meet both conditions sets `revocation_mode: warn`
-or `off` for the registry, explicitly.
+A deployment that does not want the fetches at all sets
+`revocation_mode: off`.

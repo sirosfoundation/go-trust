@@ -102,8 +102,8 @@
 // "could not determine". An unreachable list is not evidence that a
 // certificate is valid, and collapsing the two is how a fetch failure
 // quietly becomes a pass - so RevocationUndetermined is its own state.
-// RevocationFail, the default, refuses it; RevocationWarn, when a deployment
-// chooses it, reports it while still proceeding.
+// RevocationFail refuses it; RevocationWarn reports it while still
+// proceeding.
 //
 // # References
 //

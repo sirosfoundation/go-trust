@@ -67,8 +67,9 @@ func TestEvaluate_Revocation(t *testing.T) {
 		state    string
 	}{
 		{name: "absent setting, good", leaf: good, allowed: true, state: "good"},
-		{name: "absent setting, revoked", leaf: revoked, code: registry.DenyCodeCertificateRevoked},
-		{name: "absent setting, no revocation pointer", leaf: p.Leaf("Unpointed", false, false), code: registry.DenyCodeRevocationUndetermined, noAnswer: true},
+		{name: "absent setting, revoked", leaf: revoked, allowed: true, state: "revoked"},
+		{name: "absent setting, no revocation pointer", leaf: p.Leaf("Unpointed", false, false), allowed: true, state: "undetermined"},
+		{name: "fail, no revocation pointer", mode: rpcert.RevocationFail, leaf: p.Leaf("Unpointed2", false, false), code: registry.DenyCodeRevocationUndetermined, noAnswer: true},
 		{name: "fail, revoked", mode: rpcert.RevocationFail, leaf: revoked, code: registry.DenyCodeCertificateRevoked},
 		{name: "warn, revoked", mode: rpcert.RevocationWarn, leaf: revoked, allowed: true, state: "revoked"},
 		{name: "off, revoked", mode: rpcert.RevocationOff, leaf: revoked, allowed: true},

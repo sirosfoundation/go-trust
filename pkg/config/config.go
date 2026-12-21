@@ -347,9 +347,9 @@ type MDOCIACARegistryConfig struct {
 	HTTPTimeout     string   `yaml:"http_timeout,omitempty"`
 	// RevocationMode is how the certificates on a validated path are
 	// checked for revocation, through their CRL distribution points and
-	// OCSP responders: "fail" (the default, also when absent) denies a
-	// revoked certificate and one whose status cannot be determined, "warn"
-	// allows both and reports them, "off" does not check.
+	// OCSP responders: "warn" (the default, also when absent) allows a
+	// revoked certificate and one whose status cannot be determined and
+	// reports them, "fail" denies both, "off" does not check.
 	RevocationMode string `yaml:"revocation_mode,omitempty"`
 }
 
@@ -389,9 +389,9 @@ type MDOCRICALRegistryConfig struct {
 	IgnoreTrustConstraints bool `yaml:"ignore_trust_constraints,omitempty"`
 	// RevocationMode is how the certificates on a validated path are
 	// checked for revocation, through their CRL distribution points and
-	// OCSP responders: "fail" (the default, also when absent) denies a
-	// revoked certificate and one whose status cannot be determined, "warn"
-	// allows both and reports them, "off" does not check.
+	// OCSP responders: "warn" (the default, also when absent) allows a
+	// revoked certificate and one whose status cannot be determined and
+	// reports them, "fail" denies both, "off" does not check.
 	RevocationMode string `yaml:"revocation_mode,omitempty"`
 }
 
@@ -409,9 +409,9 @@ type VICALRegistryConfig struct {
 	HTTPTimeout             string `yaml:"http_timeout,omitempty"`
 	// RevocationMode is how the certificates on a validated path are
 	// checked for revocation, through their CRL distribution points and
-	// OCSP responders: "fail" (the default, also when absent) denies a
-	// revoked certificate and one whose status cannot be determined, "warn"
-	// allows both and reports them, "off" does not check.
+	// OCSP responders: "warn" (the default, also when absent) allows a
+	// revoked certificate and one whose status cannot be determined and
+	// reports them, "fail" denies both, "off" does not check.
 	RevocationMode string `yaml:"revocation_mode,omitempty"`
 }
 

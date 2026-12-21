@@ -34,12 +34,13 @@ import (
 // with the path it built and applies the result to its allow decision with
 // ApplyRevocation. The mode is the registry's revocation_mode setting:
 //
-//   - fail (the default, also when the setting is absent or empty): a
-//     revoked certificate is denied, and so is one whose status could not be
-//     determined. An undetermined status is reported as a failure to
-//     evaluate (evaluation_status "error"), not as a trust verdict.
-//   - warn: every outcome is allowed; anything other than good is reported
-//     in reason.revocation.
+//   - warn (the default, also when the setting is absent or empty): every
+//     outcome is allowed; anything other than good is reported in
+//     reason.revocation.
+//   - fail: a revoked certificate is denied, and so is one whose status
+//     could not be determined. An undetermined status is reported as a
+//     failure to evaluate (evaluation_status "error"), not as a trust
+//     verdict.
 //   - off: no check.
 //
 // Undetermined covers a certificate with no CRL distribution point or OCSP
@@ -91,12 +92,13 @@ var (
 )
 
 // ParseRevocationMode reads a revocation_mode setting. An absent or empty
-// value is RevocationFail: an unset setting must never mean a weaker check.
-// Any other value than off, warn or fail is an error, which a deployment
-// reports at startup instead of running with a guessed mode.
+// value is RevocationWarn, so that enabling the check does not change any
+// decision a deployment already gets. Any other value than off, warn or fail
+// is an error, which a deployment reports at startup instead of running with
+// a guessed mode.
 func ParseRevocationMode(s string) (rpcert.RevocationMode, error) {
 	if s == "" {
-		return rpcert.RevocationFail, nil
+		return rpcert.RevocationWarn, nil
 	}
 	m := rpcert.RevocationMode(s)
 	if !m.Valid() {
@@ -107,19 +109,24 @@ func ParseRevocationMode(s string) (rpcert.RevocationMode, error) {
 }
 
 // RevocationSettings is how a chain-validating registry checks revocation.
-// The zero value checks in fail mode through a checker built on first use
+// The zero value checks in warn mode through a checker built on first use
 // with default network settings.
 type RevocationSettings struct {
-	// Mode is the registry's revocation_mode. Empty means fail.
+	// Mode is the registry's revocation_mode. Empty means warn.
 	Mode rpcert.RevocationMode
 	// Checker answers for each certificate. Nil means a checker over the
 	// SSRF-safe HTTP client, created on first use.
 	Checker *X509RevocationChecker
 }
 
-// mode returns the effective mode: empty is fail, an unknown value is fail.
+// mode returns the effective mode: empty is warn, an unknown value is fail.
+// Configuration is validated at startup, so an unknown value only reaches
+// here from a caller that builds the settings by hand.
 func (s RevocationSettings) mode() rpcert.RevocationMode {
-	if s.Mode == "" || !s.Mode.Valid() {
+	if s.Mode == "" {
+		return rpcert.RevocationWarn
+	}
+	if !s.Mode.Valid() {
 		return rpcert.RevocationFail
 	}
 	return s.Mode

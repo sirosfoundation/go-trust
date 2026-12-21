@@ -35,7 +35,7 @@ func checkerFor(p *revocationtest.PKI) *X509RevocationChecker {
 func TestParseRevocationMode(t *testing.T) {
 	m, err := ParseRevocationMode("")
 	require.NoError(t, err)
-	assert.Equal(t, rpcert.RevocationFail, m, "an absent setting must be fail")
+	assert.Equal(t, rpcert.RevocationWarn, m, "an absent setting is warn")
 	for _, s := range []string{"off", "warn", "fail"} {
 		m, err := ParseRevocationMode(s)
 		require.NoError(t, err)
@@ -45,7 +45,7 @@ func TestParseRevocationMode(t *testing.T) {
 		_, err := ParseRevocationMode(s)
 		assert.Error(t, err, s)
 	}
-	assert.Equal(t, rpcert.RevocationFail, RevocationSettings{}.mode())
+	assert.Equal(t, rpcert.RevocationWarn, RevocationSettings{}.mode())
 	assert.Equal(t, rpcert.RevocationFail, RevocationSettings{Mode: "bogus"}.mode())
 }
 
