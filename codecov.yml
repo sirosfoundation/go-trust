@@ -1,0 +1,4 @@
+# revocationtest is test support: the registry packages' tests run it, but
+# coverage is measured per package, so its lines would count as uncovered.
+ignore:
+  - "pkg/registry/revocationtest/**"

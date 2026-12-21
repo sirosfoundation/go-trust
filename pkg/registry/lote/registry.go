@@ -807,7 +807,7 @@ func (r *Registry) validateX5CChain(ev *evaluation, req *authzen.EvaluationReque
 		}
 		resp := r.buildSuccessResponseFor(ent, anchorKeyHash(chains), ent.entityID, ent.territory, "x5c chain validates against trust anchor for entity", credentialTypes)
 		registry.ApplyEnrichmentToResponse(resp, enrichment)
-		return registry.ApplyRevocation(resp, r.config.Name, registry.CheckPathRevocation(ev.ctx, r.config.Revocation, chains))
+		return registry.ApplyRevocation(resp, r.config.Name, r.checkRevocation(ev.ctx, chains))
 	}
 	return nil
 }
@@ -857,6 +857,17 @@ func containsExactCertificate(listed []*x509.Certificate, candidate *x509.Certif
 		}
 	}
 	return false
+}
+
+// checkRevocation runs CheckPathRevocation with r.mu released, as enrich
+// does: the check may fetch CRLs and OCSP responses, and a read lock held
+// through it would stall a refresh and, behind the waiting refresh, every
+// other evaluation. Callers hold r.mu.RLock, which is held again on return.
+func (r *Registry) checkRevocation(ctx context.Context, chains [][]*x509.Certificate) registry.PathRevocation {
+	settings := r.config.Revocation
+	r.mu.RUnlock()
+	defer r.mu.RLock()
+	return registry.CheckPathRevocation(ctx, settings, chains)
 }
 
 // enrich runs the post-validation enrichment (profile and WRPRC checks) with
@@ -1024,7 +1035,7 @@ func (r *Registry) validateX5CChainCA(ev *evaluation, req *authzen.EvaluationReq
 		fmt.Sprintf("x5c chain validates against CA-anchored entity %q for subject", matchedID),
 		credentialTypes)
 	registry.ApplyEnrichmentToResponse(resp, enrichment)
-	return registry.ApplyRevocation(resp, r.config.Name, registry.CheckPathRevocation(ev.ctx, r.config.Revocation, chains))
+	return registry.ApplyRevocation(resp, r.config.Name, r.checkRevocation(ev.ctx, chains))
 }
 
 // findMatchingEntityForChain identifies which listed entity's cert pool the given

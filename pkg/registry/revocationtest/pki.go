@@ -42,6 +42,8 @@ type PKI struct {
 	ocspHTTPStatus int
 	responder      *x509.Certificate
 	responderKey   *ecdsa.PrivateKey
+	crlGate        chan struct{}
+	crlEntered     chan struct{}
 
 	// OCSPCertIDIssuer is the issuer the OCSP responder's answers name
 	// (the CA when nil).
@@ -186,6 +188,18 @@ func (p *PKI) SetCRLStatus(status int) {
 	p.mu.Unlock()
 }
 
+// HoldCRL makes the next CRL fetches wait until release is called. entered
+// is closed when the first held fetch arrives. release may be called more
+// than once.
+func (p *PKI) HoldCRL() (entered <-chan struct{}, release func()) {
+	gate, in := make(chan struct{}), make(chan struct{})
+	p.mu.Lock()
+	p.crlGate, p.crlEntered = gate, in
+	p.mu.Unlock()
+	var once sync.Once
+	return in, func() { once.Do(func() { close(gate) }) }
+}
+
 // SetOCSPHTTPStatus makes the responder answer with status instead of an
 // OCSP response (when not 200).
 func (p *PKI) SetOCSPHTTPStatus(status int) {
@@ -254,6 +268,16 @@ func (p *PKI) serve(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/ca.crl":
 		p.CRLFetches.Add(1)
+		p.mu.Lock()
+		gate, in := p.crlGate, p.crlEntered
+		p.crlEntered = nil
+		p.mu.Unlock()
+		if in != nil {
+			close(in)
+		}
+		if gate != nil {
+			<-gate
+		}
 		if crlStatus != http.StatusOK || crl == nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -370,5 +394,54 @@ func RunRegistryCases(t *testing.T, p *PKI, newLeaf func(cn string, crl bool) *x
 				t.Errorf("off reports reason.revocation = %v", rev)
 			}
 		})
+	}
+}
+
+// RunLockReleasedCase checks that a registry does not hold its lock while it
+// fetches revocation data: with a CRL fetch held open mid-evaluation, the
+// registry's write lock (taken by a refresh) must still be available. setup
+// builds a registry in warn mode against p and returns its evaluation of a
+// leaf and its lock. newLeaf is as for RunRegistryCases.
+func RunLockReleasedCase(t *testing.T, p *PKI, newLeaf func(cn string, crl bool) *x509.Certificate, setup func(t *testing.T) (evaluate func(*x509.Certificate) *authzen.EvaluationResponse, mu *sync.RWMutex)) {
+	t.Helper()
+	if newLeaf == nil {
+		newLeaf = func(cn string, crl bool) *x509.Certificate { return p.Leaf(cn, crl, false) }
+	}
+	leaf := newLeaf("Slow", true)
+	p.Publish(CRL{})
+	evaluate, mu := setup(t)
+	entered, release := p.HoldCRL()
+	t.Cleanup(release)
+
+	done := make(chan *authzen.EvaluationResponse, 1)
+	go func() { done <- evaluate(leaf) }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the registry did not fetch the CRL")
+	}
+
+	locked := make(chan struct{})
+	go func() {
+		mu.Lock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+		mu.Unlock()
+	case <-time.After(2 * time.Second):
+		release()
+		<-locked
+		mu.Unlock()
+		t.Fatal("the registry holds its lock while it fetches revocation data")
+	}
+	release()
+	select {
+	case resp := <-done:
+		if resp == nil || !resp.Decision {
+			t.Fatalf("evaluation after the held fetch: %+v", resp)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the evaluation did not finish")
 	}
 }

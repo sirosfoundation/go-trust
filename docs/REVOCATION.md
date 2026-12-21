@@ -15,7 +15,7 @@ from the FIDO Metadata Service status reports, and FIDO attestation
 certificates do not normally name a CRL or OCSP responder.
 
 The `etsi` registry and the `whitelist` registry configured on the command
-line (without a configuration file) always check in `fail` mode.
+line (without a configuration file) check in the default `warn` mode.
 
 ## Modes
 

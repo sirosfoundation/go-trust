@@ -217,7 +217,7 @@ func (r *SystemCertPoolRegistry) Evaluate(ctx context.Context, req *authzen.Eval
 	// authenticated. SAN identifiers still need the client_id binding, which
 	// DeriveCertVerifierIDs checks itself (this registry does not).
 	registry.AddVerifierIDs(resp, req, registry.DeriveCertVerifierIDs(req, certs[0], true))
-	return registry.ApplyRevocation(resp, r.name, registry.CheckPathRevocation(ctx, r.revocation, chains)), nil
+	return registry.ApplyRevocation(resp, r.name, r.checkRevocation(ctx, chains)), nil
 }
 
 // SupportedResourceTypes returns the resource types this registry can handle.
@@ -261,3 +261,13 @@ func (r *SystemCertPoolRegistry) Refresh(ctx context.Context) error {
 
 // Compile-time check that SystemCertPoolRegistry implements TrustRegistry
 var _ registry.TrustRegistry = (*SystemCertPoolRegistry)(nil)
+
+// checkRevocation runs CheckPathRevocation with r.mu released: the check
+// may fetch CRLs and OCSP responses, and a read lock held through it would
+// stall a refresh and, behind the waiting refresh, every other evaluation. Callers hold r.mu.RLock, which is held again on return.
+func (r *SystemCertPoolRegistry) checkRevocation(ctx context.Context, chains [][]*x509.Certificate) registry.PathRevocation {
+	settings := r.revocation
+	r.mu.RUnlock()
+	defer r.mu.RLock()
+	return registry.CheckPathRevocation(ctx, settings, chains)
+}

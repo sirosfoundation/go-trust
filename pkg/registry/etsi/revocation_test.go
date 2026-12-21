@@ -3,6 +3,7 @@ package etsi
 import (
 	"context"
 	"crypto/x509"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,5 +51,29 @@ func TestEvaluate_Revocation(t *testing.T) {
 			t.Fatal(err)
 		}
 		return resp
+	})
+}
+
+func TestEvaluate_RevocationReleasesTheLock(t *testing.T) {
+	p := revocationtest.New(t)
+	bundle := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(bundle, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: p.CA.Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	revocationtest.RunLockReleasedCase(t, p, nil, func(t *testing.T) (func(*x509.Certificate) *authzen.EvaluationResponse, *sync.RWMutex) {
+		reg, err := NewTSLRegistry(TSLConfig{Name: "revocation-test", CertBundle: bundle, Revocation: revocationSettings(p, "warn")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func(leaf *x509.Certificate) *authzen.EvaluationResponse {
+			resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
+				Subject:  authzen.Subject{Type: "key", ID: "https://rp.example.com"},
+				Resource: authzen.Resource{Type: "x5c", Key: []interface{}{base64.StdEncoding.EncodeToString(leaf.Raw)}},
+			})
+			if err != nil {
+				t.Error(err)
+			}
+			return resp
+		}, &reg.mu
 	})
 }

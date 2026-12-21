@@ -3,10 +3,12 @@ package lote
 import (
 	"context"
 	"crypto/x509"
+	"sync"
 	"testing"
 	"time"
 
 	"encoding/base64"
+
 	"github.com/sirosfoundation/go-trust/pkg/authzen"
 	"github.com/sirosfoundation/go-trust/pkg/registry"
 	"github.com/sirosfoundation/go-trust/pkg/registry/revocationtest"
@@ -49,6 +51,33 @@ func TestEvaluate_Revocation(t *testing.T) {
 					t.Fatal(err)
 				}
 				return resp
+			})
+		})
+	}
+}
+
+func TestEvaluate_RevocationReleasesTheLock(t *testing.T) {
+	for _, subject := range []string{"https://ca.example.com", "https://unlisted.example.com"} {
+		t.Run(subject, func(t *testing.T) {
+			p := revocationtest.New(t)
+			path := writeLoTE(t, t.TempDir(), "lote.json", minimalLoTE("SE", x509Entity("https://ca.example.com", p.CA)))
+			revocationtest.RunLockReleasedCase(t, p, nil, func(t *testing.T) (func(*x509.Certificate) *authzen.EvaluationResponse, *sync.RWMutex) {
+				reg, err := New(Config{Sources: []string{path}, Revocation: revocationSettings(p, "warn")})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return func(leaf *x509.Certificate) *authzen.EvaluationResponse {
+					resp, err := reg.Evaluate(context.Background(), &authzen.EvaluationRequest{
+						Subject: authzen.Subject{Type: "key", ID: subject},
+						Resource: authzen.Resource{Type: "x5c", ID: subject, Key: []interface{}{
+							base64.StdEncoding.EncodeToString(leaf.Raw), base64.StdEncoding.EncodeToString(p.CA.Raw),
+						}},
+					})
+					if err != nil {
+						t.Error(err)
+					}
+					return resp
+				}, &reg.mu
 			})
 		})
 	}

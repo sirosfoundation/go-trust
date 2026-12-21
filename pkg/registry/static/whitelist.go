@@ -1146,7 +1146,7 @@ func (r *WhitelistRegistry) evaluateViaSystemCA(ctx context.Context, subjectID, 
 	// client_id (VerifyLeafBinding above), so the certificate's content is
 	// authenticated: every enabled verifier identifier may be derived.
 	registry.AddVerifierIDs(resp, req, registry.DeriveCertVerifierIDs(req, certs[0], true))
-	return registry.ApplyRevocation(resp, r.name, registry.CheckPathRevocation(ctx, r.revocation, chains)), nil
+	return registry.ApplyRevocation(resp, r.name, r.checkRevocation(ctx, chains)), nil
 }
 
 // verifyChainWithCryptoExt validates a certificate chain from leaf to one of
@@ -2198,3 +2198,13 @@ func (r *WhitelistRegistry) RemoveVerifier(verifier string) {
 
 // Compile-time check that WhitelistRegistry implements TrustRegistry
 var _ registry.TrustRegistry = (*WhitelistRegistry)(nil)
+
+// checkRevocation runs CheckPathRevocation with r.mu released: the check
+// may fetch CRLs and OCSP responses, and a read lock held through it would
+// stall a refresh and, behind the waiting refresh, every other evaluation. Callers hold r.mu.RLock, which is held again on return.
+func (r *WhitelistRegistry) checkRevocation(ctx context.Context, chains [][]*x509.Certificate) registry.PathRevocation {
+	settings := r.revocation
+	r.mu.RUnlock()
+	defer r.mu.RLock()
+	return registry.CheckPathRevocation(ctx, settings, chains)
+}

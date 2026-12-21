@@ -966,6 +966,17 @@ func (r *TSLRegistry) enrich(ctx context.Context, req *authzen.EvaluationRequest
 	return registry.EnrichX5CResponseWithProfilesContext(ctx, req, leaf, profiles, verifier)
 }
 
+// checkRevocation runs CheckPathRevocation with r.mu released, as enrich
+// does: the check may fetch CRLs and OCSP responses, and a read lock held
+// through it would stall a refresh and, behind the waiting refresh, every
+// other evaluation. Callers hold r.mu.RLock, which is held again on return.
+func (r *TSLRegistry) checkRevocation(ctx context.Context, chains [][]*x509.Certificate) registry.PathRevocation {
+	settings := r.config.Revocation
+	r.mu.RUnlock()
+	defer r.mu.RLock()
+	return registry.CheckPathRevocation(ctx, settings, chains)
+}
+
 // wrprcVerifier returns the WRPRC verifier over REGISTRAR-authorized anchors:
 // TSL services of the configured WRPRC service types (and statuses). Never
 // the unfiltered pool — that mixes Access CAs and every other role, and an
@@ -1281,7 +1292,7 @@ func (r *TSLRegistry) Evaluate(ctx context.Context, req *authzen.EvaluationReque
 		},
 	}
 	registry.ApplyEnrichmentToResponse(resp, enrichment)
-	return registry.ApplyRevocation(resp, r.config.Name, registry.CheckPathRevocation(ctx, r.config.Revocation, chains)), nil
+	return registry.ApplyRevocation(resp, r.config.Name, r.checkRevocation(ctx, chains)), nil
 }
 
 // SupportedResourceTypes returns the resource types this registry can handle.
