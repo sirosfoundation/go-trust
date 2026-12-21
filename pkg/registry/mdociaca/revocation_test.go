@@ -13,7 +13,7 @@ import (
 )
 
 // revocationOff is for tests about other things than revocation: their
-// certificates name no CRL or OCSP responder, which the default refuses.
+// certificates name no CRL or OCSP responder, which the default reports.
 var revocationOff = registry.RevocationSettings{Mode: rpcert.RevocationOff}
 
 // revocationSettings checks in mode against p's endpoints.
