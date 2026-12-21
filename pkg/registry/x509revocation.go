@@ -700,11 +700,29 @@ func (c *X509RevocationChecker) crl(ctx context.Context, uri string) (*cachedCRL
 	}
 }
 
-// storeCRL and storeOCSP cache an entry within the entry and byte limits.
-// They are called with c.mu held.
+// cacheEntryOverhead estimates what an entry costs besides its key,
+// content and error: the map slot and the entry itself.
+const cacheEntryOverhead = 256
+
+// entrySize adds an entry's key, error and fixed cost to its content size.
+func entrySize(key string, content int64, err error) int64 {
+	n := content + int64(len(key)) + cacheEntryOverhead
+	if err != nil {
+		n += int64(len(err.Error()))
+	}
+	return n
+}
+
+// storeCRL and storeOCSP cache an entry within the entry and byte limits;
+// one larger than the whole budget is not cached, and the caller still
+// uses it. They are called with c.mu held.
 func (c *X509RevocationChecker) storeCRL(key string, e *cachedCRL) {
 	if old, ok := c.crls[key]; ok {
 		c.dropCRL(key, old)
+	}
+	e.size = entrySize(key, e.size, e.err)
+	if e.size > maxRevocationCacheBytes {
+		return
 	}
 	c.makeRoom(e.size, func() bool { return len(c.crls) >= maxRevocationCacheEntries })
 	c.crls[key] = e
@@ -714,6 +732,10 @@ func (c *X509RevocationChecker) storeCRL(key string, e *cachedCRL) {
 func (c *X509RevocationChecker) storeOCSP(key string, e *cachedOCSP) {
 	if old, ok := c.ocsps[key]; ok {
 		c.dropOCSP(key, old)
+	}
+	e.size = entrySize(key, e.size, e.err)
+	if e.size > maxRevocationCacheBytes {
+		return
 	}
 	c.makeRoom(e.size, func() bool { return len(c.ocsps) >= maxRevocationCacheEntries })
 	c.ocsps[key] = e
@@ -843,6 +865,12 @@ func (c *X509RevocationChecker) checkOCSP(ctx context.Context, uri string, cert,
 		if !hasExtKeyUsage(resp.Certificate, x509.ExtKeyUsageOCSPSigning) {
 			return "", errors.New("the delegated responder certificate is not authorised for OCSP signing")
 		}
+		if resp.Certificate.KeyUsage != 0 && resp.Certificate.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
+			return "", errors.New("the delegated responder certificate's key usage does not include digitalSignature")
+		}
+		if len(resp.Certificate.UnhandledCriticalExtensions) > 0 {
+			return "", fmt.Errorf("the delegated responder certificate has an unsupported critical extension %v", resp.Certificate.UnhandledCriticalExtensions[0])
+		}
 		if now.Before(resp.Certificate.NotBefore) || now.After(resp.Certificate.NotAfter) {
 			return "", errors.New("the delegated responder certificate is not valid now")
 		}
@@ -952,7 +980,7 @@ func (c *X509RevocationChecker) ocspResponse(ctx context.Context, uri string, re
 	}
 	ch := c.group.DoChan("ocsp "+key, func() (interface{}, error) {
 		der, err := c.post(context.WithoutCancel(ctx), uri, reqDER)
-		e := &cachedOCSP{der: der, err: err, expires: now.Add(failedRevocationCacheTTL), size: int64(len(key) + len(der))}
+		e := &cachedOCSP{der: der, err: err, expires: now.Add(failedRevocationCacheTTL), size: int64(len(der))}
 		if err == nil {
 			if r, perr := ocsp.ParseResponse(der, nil); perr == nil && r.NextUpdate.After(now) {
 				e.expires = now.Add(maxRevocationCacheTTL)

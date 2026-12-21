@@ -5,9 +5,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -456,7 +458,23 @@ func TestRevocationCacheEviction(t *testing.T) {
 		c := newChecker()
 		c.storeOCSP("k", &cachedOCSP{expires: now.Add(time.Hour), size: 100})
 		c.storeOCSP("k", &cachedOCSP{expires: now.Add(time.Hour), size: 50})
-		assert.Equal(t, int64(50), c.cached)
+		assert.Equal(t, entrySize("k", 50, nil), c.cached)
+	})
+	t.Run("an entry larger than the budget is not cached", func(t *testing.T) {
+		c := newChecker()
+		c.storeOCSP("small", &cachedOCSP{expires: now.Add(time.Hour), size: 10})
+		before := c.cached
+		c.storeCRL("huge", &cachedCRL{expires: now.Add(time.Hour), size: maxRevocationCacheBytes})
+		assert.NotContains(t, c.crls, "huge")
+		assert.Contains(t, c.ocsps, "small", "nothing is evicted for it")
+		assert.Equal(t, before, c.cached)
+	})
+	t.Run("key and error count", func(t *testing.T) {
+		c := newChecker()
+		key := strings.Repeat("u", 1000)
+		err := errors.New(strings.Repeat("e", 500))
+		c.storeCRL(key, &cachedCRL{expires: now.Add(time.Hour), err: err})
+		assert.Equal(t, int64(1000+500+cacheEntryOverhead), c.cached)
 	})
 }
 
@@ -654,4 +672,30 @@ func TestRevocationFetchesBounded(t *testing.T) {
 	unblock()
 	wg.Wait()
 	assert.Equal(t, int32(maxConcurrentRevocationFetches), peak.Load())
+}
+
+func TestCheckOCSP_DelegatedResponderRestrictions(t *testing.T) {
+	for name, tmpl := range map[string]*x509.Certificate{
+		"key usage without digitalSignature": {
+			Subject:     pkix.Name{CommonName: "Responder"},
+			KeyUsage:    x509.KeyUsageKeyEncipherment,
+			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning},
+		},
+		"unsupported critical extension": {
+			Subject:         pkix.Name{CommonName: "Responder"},
+			KeyUsage:        x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageOCSPSigning},
+			ExtraExtensions: []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 1}, Critical: true, Value: []byte{0x05, 0x00}}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newRevPKI(t)
+			leaf := p.Leaf("DS", false, true)
+			key := revocationtest.Key(t)
+			p.DelegateOCSPTo(p.Issue(tmpl, key, p.CA, p.CAKey), key)
+			r := checkerFor(p).Check(context.Background(), leaf, p.CA)
+			assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+			assert.Contains(t, r.Detail, "delegated responder certificate")
+		})
+	}
 }
