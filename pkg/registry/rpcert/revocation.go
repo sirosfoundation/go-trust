@@ -40,9 +40,10 @@ const (
 	// revoked.
 	RevocationRevoked RevocationState = "revoked"
 
-	// RevocationUndetermined means no answer was obtained - the list was
-	// unreachable, malformed, untrusted, or the certificate carried no
-	// revocation reference at all.
+	// RevocationUndetermined means no answer was obtained from a revocation
+	// source the certificate names - the list was unreachable, malformed,
+	// untrusted or out of date. A certificate that names no revocation
+	// source has nothing to be revoked through, and is not undetermined.
 	RevocationUndetermined RevocationState = "undetermined"
 )
 

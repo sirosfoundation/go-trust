@@ -43,8 +43,13 @@ import (
 //     verdict.
 //   - off: no check.
 //
-// Undetermined covers a certificate with no CRL distribution point or OCSP
-// responder, an unreachable or malformed CRL or OCSP response, one whose
+// A certificate that names no CRL distribution point and no OCSP responder
+// is good, with source "none": its issuer signed it without a revocation
+// channel, so there is nothing it can be revoked through. The extensions are
+// under the issuer's signature, so a holder cannot remove them to reach this
+// case.
+//
+// Undetermined covers an unreachable or malformed CRL or OCSP response, one whose
 // signature does not verify against the issuer, a CRL out of date, and a
 // CRL whose scope this checker does not handle (delta, indirect, or
 // partitioned by reason).
@@ -233,14 +238,20 @@ func NewX509RevocationChecker(cfg X509RevocationCheckerConfig) *X509RevocationCh
 	}
 }
 
+// RevocationSourceNone is CertRevocation.Source for a certificate that names
+// no CRL distribution point and no OCSP responder.
+const RevocationSourceNone = "none"
+
 // CertRevocation is the finding for one certificate on a path.
 type CertRevocation struct {
 	Subject string
 	Serial  string
 	State   rpcert.RevocationState
-	// Source is "crl" or "ocsp" for a definite answer, empty otherwise.
+	// Source is "crl" or "ocsp" for a definite answer, "none" for a good
+	// certificate that names no revocation source, empty otherwise.
 	Source string
-	// Detail explains a Revoked or Undetermined state.
+	// Detail explains a Revoked or Undetermined state, or a good one with
+	// source "none".
 	Detail string
 }
 
@@ -440,6 +451,16 @@ func (c *X509RevocationChecker) Check(ctx context.Context, cert, issuer *x509.Ce
 	dps := rpcert.CRLDistributionPoints(cert)
 	responders := rpcert.OCSPResponders(cert)
 	if len(dps) == 0 && len(responders) == 0 {
+		if namesRevocationSource(cert) {
+			// The issuer named a channel this checker cannot use (an
+			// ldap: URL, a distribution point given as a relative name):
+			// the certificate may be revoked there.
+			out.Detail = "the certificate names only CRL distribution points or OCSP responders this checker cannot fetch (http and https only)"
+			return out
+		}
+		// The issuer names no revocation channel: nothing it issued can be
+		// revoked, so the certificate is good.
+		out.State, out.Source = rpcert.RevocationGood, RevocationSourceNone
 		out.Detail = "the certificate names no CRL distribution point or OCSP responder"
 		return out
 	}
@@ -1085,4 +1106,38 @@ func (c *X509RevocationChecker) do(req *http.Request, limit int64) ([]byte, erro
 		return nil, fmt.Errorf("larger than %d bytes", limit)
 	}
 	return body, nil
+}
+
+var (
+	oidExtCRLDistributionPoints = asn1.ObjectIdentifier{2, 5, 29, 31}
+	oidExtAuthorityInfoAccess   = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 1}
+	oidAccessMethodOCSP         = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 48, 1}
+)
+
+// namesRevocationSource reports whether cert names any revocation source,
+// usable here or not: a CRL distribution points extension, or an authority
+// information access extension with an OCSP access method. It reads the raw
+// extensions, since the parsed fields keep only URIs, and an extension it
+// cannot read counts as naming one.
+func namesRevocationSource(cert *x509.Certificate) bool {
+	for _, ext := range cert.Extensions {
+		switch {
+		case ext.Id.Equal(oidExtCRLDistributionPoints):
+			return true
+		case ext.Id.Equal(oidExtAuthorityInfoAccess):
+			var aia []struct {
+				Method   asn1.ObjectIdentifier
+				Location asn1.RawValue
+			}
+			if rest, err := asn1.Unmarshal(ext.Value, &aia); err != nil || len(rest) > 0 {
+				return true
+			}
+			for _, ad := range aia {
+				if ad.Method.Equal(oidAccessMethodOCSP) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
