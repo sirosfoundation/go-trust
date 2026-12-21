@@ -387,14 +387,18 @@ const maxRequestCredentialTypes = 64
 
 // RequestCredentialTypes returns the credential types a request names: the
 // credential_types and doc_type members of action.parameters and of the
-// request context, de-duplicated in order. A member that is neither a string
-// nor a list of strings, or more than maxRequestCredentialTypes types, is an
-// error.
+// request context, de-duplicated in order. credential_types may be a string
+// or a list of strings; doc_type must be a string, which is the only form the
+// registries that read it check. Any other form, or more than
+// maxRequestCredentialTypes types, is an error.
 func RequestCredentialTypes(req *authzen.EvaluationRequest) ([]string, error) {
 	var out []string
 	seen := map[string]bool{}
 	add := func(where string, v interface{}) error {
 		var vals []string
+		if _, isString := v.(string); v != nil && !isString && strings.HasSuffix(where, ".doc_type") {
+			return fmt.Errorf("%s must be a string", where)
+		}
 		switch t := v.(type) {
 		case nil:
 			return nil

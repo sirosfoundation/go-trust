@@ -380,6 +380,7 @@ const (
 // action.name and the request's credential types.
 type PolicyManager struct {
 	policies       map[string]*Policy
+	policyActions  map[string]string          // policy name -> action indexed for it
 	actions        map[string]*actionPolicies // action name -> its policies
 	defaultPolicy  *Policy
 	registryFilter map[string][]string // policy name -> allowed registry names
@@ -438,6 +439,7 @@ func (pm *PolicyManager) firstUnknownWarning(actionName string) bool {
 func NewPolicyManager() *PolicyManager {
 	return &PolicyManager{
 		policies:       make(map[string]*Policy),
+		policyActions:  make(map[string]string),
 		actions:        make(map[string]*actionPolicies),
 		registryFilter: make(map[string][]string),
 		// Fail closed by default: an action with no policy is a configuration
@@ -462,6 +464,7 @@ func (pm *PolicyManager) RegisterPolicy(policy *Policy) error {
 		return fmt.Errorf("policy %q: %w", policy.Name, err)
 	}
 	action := policy.ActionName()
+	types := append([]string(nil), policy.CredentialTypes...)
 	if ap := pm.actions[action]; ap != nil {
 		if len(policy.CredentialTypes) == 0 {
 			if ap.catchAll != nil && ap.catchAll.Name != policy.Name {
@@ -482,29 +485,32 @@ func (pm *PolicyManager) RegisterPolicy(policy *Policy) error {
 	if len(policy.Registries) > 0 {
 		pm.registryFilter[policy.Name] = policy.Registries
 	}
+	pm.policyActions[policy.Name] = action
 	ap := pm.actions[action]
 	if ap == nil {
 		ap = &actionPolicies{byType: make(map[string]*Policy)}
 		pm.actions[action] = ap
 	}
-	if len(policy.CredentialTypes) == 0 {
+	if len(types) == 0 {
 		ap.catchAll = policy
 	}
-	for _, t := range policy.CredentialTypes {
+	for _, t := range types {
 		ap.byType[t] = policy
 	}
 	return nil
 }
 
-// unindex removes the policy registered under name, if any.
+// unindex removes the policy registered under name, if any. It uses the
+// action recorded at registration: the Policy may have been changed since.
 func (pm *PolicyManager) unindex(name string) {
 	old, ok := pm.policies[name]
 	if !ok {
 		return
 	}
+	action := pm.policyActions[name]
 	delete(pm.policies, name)
+	delete(pm.policyActions, name)
 	delete(pm.registryFilter, name)
-	action := old.ActionName()
 	ap := pm.actions[action]
 	if ap == nil {
 		return

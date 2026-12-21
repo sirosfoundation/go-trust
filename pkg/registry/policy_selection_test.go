@@ -128,6 +128,9 @@ func TestPolicySelection_UnreadableTypes(t *testing.T) {
 		"number":            {"credential_types": 7},
 		"non-string member": {"credential_types": []interface{}{pidVCT, 7}},
 		"map":               {"doc_type": map[string]interface{}{"a": "b"}},
+		// VICAL checks doc_type only as a string, so a list must not select
+		// a policy the registry then does not check against (#310 review).
+		"doc_type list": {"doc_type": []interface{}{pidDoctype}},
 	}
 	t.Run("denied where typed policies choose", func(t *testing.T) {
 		mgr := selectionManager(t, true)
@@ -227,6 +230,15 @@ func TestPolicyManager_RegisterRejectsAmbiguity(t *testing.T) {
 	p, _ = pm.ResolvePolicy("credential-issuer", []string{pidDoctype})
 	assert.Equal(t, "pid", p.Name)
 
+	// Re-registering the same *Policy after changing its Action drops it from
+	// the action it was indexed under (#310 review).
+	moved := &Policy{Name: "moving", Action: "act-one"}
+	require.NoError(t, pm.RegisterPolicy(moved))
+	moved.Action = "act-two"
+	require.NoError(t, pm.RegisterPolicy(moved))
+	assert.True(t, pm.IsUnknownAction("act-one"), "the old action still matches the moved policy")
+	assert.False(t, pm.IsUnknownAction("act-two"))
+
 	// Moving a policy to another action drops it from the old one.
 	require.NoError(t, pm.RegisterPolicy(&Policy{Name: "pid", Action: "pid-only", CredentialTypes: []string{pidDoctype}}))
 	p, _ = pm.ResolvePolicy("credential-issuer", []string{pidDoctype})
@@ -245,6 +257,9 @@ func TestRequestCredentialTypes(t *testing.T) {
 	got, err = RequestCredentialTypes(&authzen.EvaluationRequest{})
 	require.NoError(t, err)
 	assert.Empty(t, got)
+
+	_, err = RequestCredentialTypes(&authzen.EvaluationRequest{Context: map[string]interface{}{"doc_type": []string{"x"}}})
+	assert.ErrorContains(t, err, "context.doc_type must be a string")
 }
 
 // Registries judge the credential types that chose the policy (#310 review):
