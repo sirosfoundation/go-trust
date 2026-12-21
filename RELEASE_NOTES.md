@@ -8,7 +8,7 @@
 ## [v0.34.3] - 2026-12-21
 
 ### Added
-- X.509 certificate revocation checking across all registries (`mdociaca`, `vical`, `mdocrical`, `etsi`, `lote`, `whitelist`, `systemcertpool`). Each certificate on a validated path (except the trust anchor) is now checked against CRL distribution points and OCSP responders. (#304, #305)
+- X.509 certificate revocation checking in the chain-validating registries (`mdociaca`, `vical`, `mdocrical`, `etsi`, `lote`, `whitelist`, `systemcertpool`; `fidomds3` and `emrtd` keep their own revocation sources). Each certificate on a validated path (except the trust anchor) is now checked against CRL distribution points and OCSP responders. (#304, #305)
 - New `revocation_mode` configuration setting with three modes: `warn` (default, reports revocation status in `reason.revocation` without changing decisions), `fail` (denies revoked or unverifiable certificates), and `off` (skips checks). Invalid values prevent startup. (#304, #305)
 - CRL and OCSP response caching until `nextUpdate`, with a maximum one-hour cache lifetime. All fetches use the SSRF-safe client. (#304)
 - Documentation in `docs/REVOCATION.md` detailing revocation checking behavior, CRL and OCSP validation rules, and response handling. (#304)
