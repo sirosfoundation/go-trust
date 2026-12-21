@@ -4,6 +4,13 @@
      `release-notes:<tag>` markers; edit the prose inside a fence freely —
      regeneration only ever rewrites the fence it was asked to rewrite. -->
 
+<!-- release-notes:v0.35.1:start -->
+## [v0.35.1] - 2026-12-21
+
+### Changed
+- Certificates that name no CRL distribution point or OCSP responder are now treated as `good` with `"source": "none"` instead of `undetermined`. This means `revocation_mode: fail` no longer denies them, and `warn` mode stops reporting them as warnings. The change affects approximately two-thirds of issuers on the WE BUILD trust lists (103 of 151 certificates). Certificates that do name a revocation source but receive no usable answer remain `undetermined` and are still denied under `fail` mode. (#314)
+<!-- release-notes:v0.35.1:end -->
+
 <!-- release-notes:v0.35.0:start -->
 ## [v0.35.0] - 2026-12-21
 
