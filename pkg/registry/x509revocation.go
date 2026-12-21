@@ -43,8 +43,13 @@ import (
 //     verdict.
 //   - off: no check.
 //
-// Undetermined covers a certificate with no CRL distribution point or OCSP
-// responder, an unreachable or malformed CRL or OCSP response, one whose
+// A certificate that names no CRL distribution point and no OCSP responder
+// is good, with source "none": its issuer signed it without a revocation
+// channel, so there is nothing it can be revoked through. The extensions are
+// under the issuer's signature, so a holder cannot remove them to reach this
+// case.
+//
+// Undetermined covers an unreachable or malformed CRL or OCSP response, one whose
 // signature does not verify against the issuer, a CRL out of date, and a
 // CRL whose scope this checker does not handle (delta, indirect, or
 // partitioned by reason).
@@ -233,14 +238,20 @@ func NewX509RevocationChecker(cfg X509RevocationCheckerConfig) *X509RevocationCh
 	}
 }
 
+// RevocationSourceNone is CertRevocation.Source for a certificate that names
+// no CRL distribution point and no OCSP responder.
+const RevocationSourceNone = "none"
+
 // CertRevocation is the finding for one certificate on a path.
 type CertRevocation struct {
 	Subject string
 	Serial  string
 	State   rpcert.RevocationState
-	// Source is "crl" or "ocsp" for a definite answer, empty otherwise.
+	// Source is "crl" or "ocsp" for a definite answer, "none" for a good
+	// certificate that names no revocation source, empty otherwise.
 	Source string
-	// Detail explains a Revoked or Undetermined state.
+	// Detail explains a Revoked or Undetermined state, or a good one with
+	// source "none".
 	Detail string
 }
 
@@ -440,6 +451,9 @@ func (c *X509RevocationChecker) Check(ctx context.Context, cert, issuer *x509.Ce
 	dps := rpcert.CRLDistributionPoints(cert)
 	responders := rpcert.OCSPResponders(cert)
 	if len(dps) == 0 && len(responders) == 0 {
+		// The issuer names no revocation channel: nothing it issued can be
+		// revoked, so the certificate is good.
+		out.State, out.Source = rpcert.RevocationGood, RevocationSourceNone
 		out.Detail = "the certificate names no CRL distribution point or OCSP responder"
 		return out
 	}

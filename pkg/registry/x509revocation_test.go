@@ -73,11 +73,17 @@ func TestCheckCRL(t *testing.T) {
 		assert.Equal(t, rpcert.RevocationRevoked, checkerFor(p).Check(ctx, leaf, p.CA).State)
 	})
 
+	// A certificate whose issuer named no revocation source has nothing to
+	// be revoked through: good, with source "none".
+	t.Run("no distribution point or responder", func(t *testing.T) {
+		p := newRevPKI(t)
+		r := checkerFor(p).Check(ctx, p.Leaf("DS", false, false), p.CA)
+		assert.Equal(t, rpcert.RevocationGood, r.State)
+		assert.Equal(t, RevocationSourceNone, r.Source)
+		assert.NotEmpty(t, r.Detail)
+	})
+
 	undetermined := map[string]func(t *testing.T, p *revocationtest.PKI) *x509.Certificate{
-		"no distribution point or responder": func(t *testing.T, p *revocationtest.PKI) *x509.Certificate {
-			p.Publish(revocationtest.CRL{})
-			return p.Leaf("DS", false, false)
-		},
 		"unreachable": func(t *testing.T, p *revocationtest.PKI) *x509.Certificate {
 			p.Publish(revocationtest.CRL{})
 			p.SetCRLStatus(http.StatusServiceUnavailable)
@@ -229,6 +235,9 @@ func TestCheckPathRevocation(t *testing.T) {
 	good := p.Leaf("DS", true, false)
 	revoked := p.Leaf("DS", true, false)
 	p.Publish(revocationtest.CRL{Revoked: []*x509.Certificate{revoked}})
+	// unanswered names only an OCSP responder, which does not answer.
+	unanswered := p.Leaf("DS", false, true)
+	p.SetOCSPHTTPStatus(http.StatusServiceUnavailable)
 	s := RevocationSettings{Checker: checkerFor(p)}
 
 	r := CheckPathRevocation(ctx, s, [][]*x509.Certificate{{good, p.CA}})
@@ -238,13 +247,26 @@ func TestCheckPathRevocation(t *testing.T) {
 	r = CheckPathRevocation(ctx, s, [][]*x509.Certificate{{revoked, p.CA}})
 	assert.Equal(t, rpcert.RevocationRevoked, r.State)
 
+	r = CheckPathRevocation(ctx, s, [][]*x509.Certificate{{unanswered, p.CA}})
+	assert.Equal(t, rpcert.RevocationUndetermined, r.State)
+
 	// The first good path decides.
-	r = CheckPathRevocation(ctx, s, [][]*x509.Certificate{{p.Leaf("DS", false, false), p.CA}, {good, p.CA}})
+	r = CheckPathRevocation(ctx, s, [][]*x509.Certificate{{unanswered, p.CA}, {good, p.CA}})
 	assert.Equal(t, rpcert.RevocationGood, r.State)
 
 	// A revoked path outranks an undetermined one.
-	r = CheckPathRevocation(ctx, s, [][]*x509.Certificate{{p.Leaf("DS", false, false), p.CA}, {revoked, p.CA}})
+	r = CheckPathRevocation(ctx, s, [][]*x509.Certificate{{unanswered, p.CA}, {revoked, p.CA}})
 	assert.Equal(t, rpcert.RevocationRevoked, r.State)
+
+	// A path whose certificates name no revocation source is good, and
+	// fail mode allows it; one naming a source that does not answer is not.
+	s.Mode = rpcert.RevocationFail
+	allow := &authzen.EvaluationResponse{Decision: true}
+	r = CheckPathRevocation(ctx, s, [][]*x509.Certificate{{p.Leaf("DS", false, false), p.CA}})
+	assert.Equal(t, rpcert.RevocationGood, r.State)
+	assert.True(t, ApplyRevocation(allow, "test", r).Decision)
+	r = CheckPathRevocation(ctx, s, [][]*x509.Certificate{{unanswered, p.CA}})
+	assert.False(t, ApplyRevocation(allow, "test", r).Decision)
 
 	r = CheckPathRevocation(ctx, s, nil)
 	assert.Equal(t, rpcert.RevocationUndetermined, r.State, "no path is undetermined")

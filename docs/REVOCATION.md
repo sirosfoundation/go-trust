@@ -74,9 +74,13 @@ CRLs and OCSP responses are cached until their `nextUpdate`, and never for
 more than an hour. A failed fetch is cached for a minute. The caches hold at
 most 128 MiB together (a larger answer is used but not cached), and at most four fetches run at once.
 
+A certificate that names no CRL distribution point and no OCSP responder is
+**good**, with `"source": "none"`: its issuer signed it without a revocation
+channel, so nothing can revoke it. These extensions are covered by the
+issuer's signature and cannot be removed from the certificate.
+
 The status is **undetermined** in these cases:
 
-- the certificate names no CRL distribution point and no OCSP responder;
 - every location was unreachable or gave no usable answer;
 - the CRLs and responses that were fetched were out of date.
 

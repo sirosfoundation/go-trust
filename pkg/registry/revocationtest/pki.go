@@ -358,17 +358,29 @@ func RunRegistryCases(t *testing.T, p *PKI, newLeaf func(cn string, crl bool) *x
 		code     string
 		noAnswer bool
 		state    string
+		// source is the leaf's reason.revocation.certificates[0].source.
+		source string
+		// unreachable makes the CRL distribution point answer 503.
+		unreachable bool
 	}{
 		{name: "absent setting, good", leaf: good, allowed: true, state: "good"},
 		{name: "absent setting, revoked", leaf: revoked, allowed: true, state: "revoked"},
-		{name: "absent setting, no revocation pointer", leaf: unpointed, allowed: true, state: "undetermined"},
-		{name: "fail, no revocation pointer", mode: "fail", leaf: unpointed, code: "revocation_undetermined", noAnswer: true},
+		// A certificate naming no revocation source has nothing to be
+		// revoked through: good in every mode.
+		{name: "absent setting, no revocation pointer", leaf: unpointed, allowed: true, state: "good", source: "none"},
+		{name: "fail, no revocation pointer", mode: "fail", leaf: unpointed, allowed: true, state: "good", source: "none"},
+		{name: "absent setting, unreachable CRL", leaf: good, allowed: true, state: "undetermined", unreachable: true},
+		{name: "fail, unreachable CRL", mode: "fail", leaf: good, code: "revocation_undetermined", noAnswer: true, unreachable: true},
 		{name: "fail, revoked", mode: "fail", leaf: revoked, code: "certificate_revoked"},
 		{name: "warn, revoked", mode: "warn", leaf: revoked, allowed: true, state: "revoked"},
 		{name: "off, revoked", mode: "off", leaf: revoked, allowed: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.unreachable {
+				p.SetCRLStatus(http.StatusServiceUnavailable)
+				defer p.SetCRLStatus(http.StatusOK)
+			}
 			resp := eval(t, tt.mode, tt.leaf)
 			if resp == nil {
 				t.Fatal("no response")
@@ -392,6 +404,12 @@ func RunRegistryCases(t *testing.T, p *PKI, newLeaf func(cn string, crl bool) *x
 				t.Errorf("reason.revocation = %v, want state %s", rev, tt.state)
 			case tt.mode == "off" && rev != nil:
 				t.Errorf("off reports reason.revocation = %v", rev)
+			}
+			if tt.source != "" {
+				certs, _ := rev["certificates"].([]map[string]interface{})
+				if len(certs) == 0 || certs[0]["source"] != tt.source {
+					t.Errorf("reason.revocation.certificates = %v, want the leaf's source %s", rev["certificates"], tt.source)
+				}
 			}
 		})
 	}
