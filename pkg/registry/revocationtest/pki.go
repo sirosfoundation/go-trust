@@ -336,8 +336,9 @@ func RunRegistryCases(t *testing.T, p *PKI, newLeaf func(cn string, crl bool) *x
 		state    string
 	}{
 		{name: "absent setting, good", leaf: good, allowed: true, state: "good"},
-		{name: "absent setting, revoked", leaf: revoked, code: "certificate_revoked"},
-		{name: "absent setting, no revocation pointer", leaf: unpointed, code: "revocation_undetermined", noAnswer: true},
+		{name: "absent setting, revoked", leaf: revoked, allowed: true, state: "revoked"},
+		{name: "absent setting, no revocation pointer", leaf: unpointed, allowed: true, state: "undetermined"},
+		{name: "fail, no revocation pointer", mode: "fail", leaf: unpointed, code: "revocation_undetermined", noAnswer: true},
 		{name: "fail, revoked", mode: "fail", leaf: revoked, code: "certificate_revoked"},
 		{name: "warn, revoked", mode: "warn", leaf: revoked, allowed: true, state: "revoked"},
 		{name: "off, revoked", mode: "off", leaf: revoked, allowed: true},
