@@ -166,7 +166,7 @@ jobs:
         cache: true
 
     - name: golangci-lint
-      uses: golangci/golangci-lint-action@v9
+      uses: golangci/golangci-lint-action@v10
       with:
         # MUST be a golangci-lint release built with a Go >= the `go`
         # directive in go.mod (currently 1.27). A lower one does not report
